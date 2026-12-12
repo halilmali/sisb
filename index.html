@@ -4,37 +4,54 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="SISB Behaviour Point — school merit and uniform point system for students, teachers and house leaders.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111827">
+  <!-- CSP (meta form; host the same policy as a response header via
+       Firebase Hosting config when available for full coverage):
+       scripts only from Google/Firebase CDNs and the SheetJS CDN,
+       fonts from Google, avatars from Googleusercontent. Inline
+       styles/handler-free markup: style-src allows 'unsafe-inline'
+       because cards use style attributes; no inline scripts exist. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdn.sheetjs.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; img-src 'self' data: https://lh3.googleusercontent.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://sisb-honor.firebaseapp.com; frame-src https://sisb-honor.firebaseapp.com https://accounts.google.com; popup-src 'self' https://sisb-honor.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>SISB Behaviour Point - Merit System</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8F%85%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js">
   <!-- Fonts load async so their CSS doesn't block first paint; display=swap
-       keeps text visible in a fallback font until Inter arrives -->
-  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'; this.onload=null;">
+       keeps text visible in a fallback font until Inter arrives. The media
+       swap happens in app.js (the CSP forbids inline onload handlers). -->
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap">
+  <link id="fontCss" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap" media="print">
   <noscript>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap">
   </noscript>
-  <link rel="stylesheet" href="style.css?v=13">
+  <link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
-  <!-- ============ TOAST CONTAINER ============ -->
-  <div id="toastContainer" class="toast-container"></div>
+  <!-- ============ SCREEN READER ANNOUNCEMENTS ============ -->
+  <p id="srAnnouncements" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
+
+  <!-- ============ TOAST REGION ============ -->
+  <div id="toastContainer" class="toast-container" role="region" aria-label="Notifications"></div>
 
   <!-- ============ LOGIN SCREEN ============ -->
-  <div id="loginScreen" class="screen login-screen" role="main">
-    <div class="login-card">
-      <div class="login-icon">
-        <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <div id="loginScreen" class="screen login-screen">
+    <main class="login-card" aria-label="Sign in" aria-labelledby="loginTitle">
+      <div class="login-icon" aria-hidden="true">
+        <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" focusable="false">
           <path d="M24 4L6 12V22C6 33.1 13.68 43.28 24 46C34.32 43.28 42 33.1 42 22V12L24 4Z" fill="currentColor" opacity="0.9"/>
           <path d="M24 14C27.3137 14 30 16.6863 30 20C30 23.3137 27.3137 26 24 26C20.6863 26 18 23.3137 18 20C18 16.6863 20.6863 14 24 14Z" fill="white" opacity="0.9"/>
           <path d="M24 28C19 28 15 30 15 34V36H33V34C33 30 29 28 24 28Z" fill="white" opacity="0.9"/>
         </svg>
       </div>
-      <h1>SISB Behaviour Point</h1>
+      <h1 id="loginTitle">SISB Behaviour Point</h1>
       <p class="login-subtitle">Teacher Merit System</p>
       <p class="login-description">Sign in with your school Google account to award merits to students.</p>
-      <button id="googleSignInBtn" class="btn btn-google">
-        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <button type="button" id="googleSignInBtn" class="btn btn-google">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
           <path d="M19.6 10.227C19.6 9.518 19.536 8.837 19.418 8.182H10V12.05H15.382C15.1506 13.3 14.4458 14.359 13.386 15.068V17.578H16.618C18.509 15.836 19.6 13.273 19.6 10.227Z" fill="#4285F4"/>
           <path d="M10 20C12.7 20 14.964 19.104 16.618 17.578L13.386 15.068C12.491 15.668 11.346 16.023 10 16.023C7.395 16.023 5.191 14.263 4.404 11.9H1.064V14.491C2.709 17.759 6.092 20 10 20Z" fill="#34A853"/>
           <path d="M4.404 11.9C4.204 11.3 4.091 10.659 4.091 10C4.091 9.341 4.204 8.7 4.404 8.1V5.509H1.064C0.384 6.859 0 8.386 0 10C0 11.614 0.384 13.141 1.064 14.491L4.404 11.9Z" fill="#FBBC05"/>
@@ -43,56 +60,58 @@
         Sign in with Google
       </button>
       <p class="login-footer">Only authorized school staff can access this system.</p>
-    </div>
+    </main>
   </div>
 
   <!-- ============ MAIN DASHBOARD ============ -->
-  <div id="dashboardScreen" class="screen dashboard-screen" style="display: none;">
-    <!-- Header -->
+  <div id="dashboardScreen" class="screen dashboard-screen" hidden>
+    <a class="skip-link" href="#appMain">Skip to main content</a>
     <header class="dashboard-header">
       <div class="header-left">
         <h1 class="header-title"><a href="#" id="homeLink">SISB Behaviour Point</a></h1>
         <span class="header-badge">Merit System</span>
       </div>
       <div class="header-right">
-        <button id="manageToggleBtn" class="btn btn-outline" title="Manage students">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 5v14"/><path d="M5 12h14"/>
-          </svg>
-          Students
-        </button>
-        <button id="teachersToggleBtn" class="btn btn-outline" title="Manage teachers">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
-          </svg>
-          Teachers
-        </button>
-        <button id="scoreboardToggleBtn" class="btn btn-outline" title="House scoreboard">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
-          </svg>
-          Scoreboard
-        </button>
-        <button id="logToggleBtn" class="btn btn-outline" title="Activity log">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>
-          </svg>
-          Log
-        </button>
-        <button id="archiveToggleBtn" class="btn btn-outline" title="Archive student and teacher status">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="5" rx="1"/>
-            <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/>
-            <line x1="10" y1="12" x2="14" y2="12"/>
-          </svg>
-          Archive
-        </button>
+        <nav class="header-actions" aria-label="Management">
+          <button type="button" id="manageToggleBtn" class="btn btn-outline" title="Manage students">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 5v14"/><path d="M5 12h14"/>
+            </svg>
+            Students
+          </button>
+          <button type="button" id="teachersToggleBtn" class="btn btn-outline" title="Manage teachers">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+            Teachers
+          </button>
+          <button type="button" id="scoreboardToggleBtn" class="btn btn-outline" title="House scoreboard">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+            </svg>
+            Scoreboard
+          </button>
+          <button type="button" id="logToggleBtn" class="btn btn-outline" title="Activity log">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>
+            </svg>
+            Log
+          </button>
+          <button type="button" id="archiveToggleBtn" class="btn btn-outline" title="Archive student and teacher status">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="2" y="3" width="20" height="5" rx="1"/>
+              <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/>
+              <line x1="10" y1="12" x2="14" y2="12"/>
+            </svg>
+            Archive
+          </button>
+        </nav>
         <div class="user-info">
-          <img id="userAvatar" class="user-avatar" src="" alt="Avatar">
+          <img id="userAvatar" class="user-avatar" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="" width="34" height="34" decoding="async" referrerpolicy="no-referrer" hidden>
           <span id="userEmail" class="user-email"></span>
         </div>
-        <button id="logoutBtn" class="btn btn-outline" title="Sign out">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button type="button" id="logoutBtn" class="btn btn-outline" title="Sign out">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
             <polyline points="16 17 21 12 16 7"/>
             <line x1="21" y1="12" x2="9" y2="12"/>
@@ -102,632 +121,679 @@
       </div>
     </header>
 
-    <!-- ============ DASHBOARD VIEW ============ -->
-    <div id="dashboardView">
-      <main class="dashboard-content">
-        <!-- Loading State -->
-        <div id="loadingState" class="loading-state">
-          <div class="spinner"></div>
-          <p>Loading students...</p>
-        </div>
+    <main id="appMain" class="app-main" tabindex="-1" aria-label="Application content">
+      <!-- ============ DASHBOARD VIEW ============ -->
+      <section id="dashboardView" class="view dashboard-view" aria-labelledby="dashboardTitle">
+        <h2 id="dashboardTitle" class="visually-hidden">Student merit dashboard</h2>
+        <div class="dashboard-content">
+          <!-- Loading State -->
+          <div id="loadingState" class="loading-state" role="status">
+            <div class="spinner" aria-hidden="true"></div>
+            <p>Loading students…</p>
+          </div>
 
-        <!-- Empty State -->
-        <div id="emptyState" class="empty-state" style="display: none;">
-          <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.4">
-            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-            <line x1="8" y1="7" x2="16" y2="7"/>
-            <line x1="8" y1="11" x2="14" y2="11"/>
-          </svg>
-          <h3>No Students Yet</h3>
-          <p>Click <strong>"Manage Students"</strong> in the header to add students manually or import from an Excel file.</p>
-        </div>
+          <!-- Empty State -->
+          <div id="emptyState" class="empty-state" hidden>
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.4" aria-hidden="true" focusable="false">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+              <line x1="8" y1="7" x2="16" y2="7"/>
+              <line x1="8" y1="11" x2="14" y2="11"/>
+            </svg>
+            <h3>No Students Yet</h3>
+            <p>Click <strong>“Manage Students”</strong> in the header to add students manually or import from an Excel file.</p>
+          </div>
 
-        <!-- Error State -->
-        <div id="errorState" class="error-state" style="display: none;">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"/>
-            <line x1="12" y1="8" x2="12" y2="12"/>
-            <line x1="12" y1="16" x2="12.01" y2="16"/>
-          </svg>
-          <h3>Something went wrong</h3>
-          <p id="errorMessage">An error occurred while loading data.</p>
-          <button id="retryBtn" class="btn btn-primary">Retry</button>
-        </div>
+          <!-- Error State -->
+          <div id="errorState" class="error-state" role="alert" hidden>
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <h3>Something went wrong</h3>
+            <p id="errorMessage">An error occurred while loading data.</p>
+            <button type="button" id="retryBtn" class="btn btn-primary">Retry</button>
+          </div>
 
-        <!-- Student grid + filters -->
-        <div class="dashboard-main">
-          <!-- Point type tabs + house/class/sort filters — one row, sort pushed right -->
-          <div class="grid-toolbar">
-            <div class="grid-tabs">
-              <button class="grid-tab active" data-point-type="honor">🏅 Behaviour Point</button>
-              <button class="grid-tab" data-point-type="uniform">👔 Uniform</button>
-            </div>
-
-            <div class="filter-toolbar">
-              <div class="filter-control">
-                <label for="houseFilterSelect" class="class-filter-label">House</label>
-                <select id="houseFilterSelect" class="form-select class-filter-select">
-                  <option value="">All Houses</option>
-                  <option value="Green">🟢 Green</option>
-                  <option value="Blue">🔵 Blue</option>
-                  <option value="Yellow">🟡 Yellow</option>
-                  <option value="Red">🔴 Red</option>
-                  <option value="Orange">🟠 Orange</option>
-                </select>
+          <!-- Student grid + filters -->
+          <div class="dashboard-main">
+            <div class="grid-toolbar">
+              <div class="grid-tabs" role="group" aria-label="Point type">
+                <button type="button" class="grid-tab" data-point-type="honor" aria-pressed="true">🏅 Behaviour Point</button>
+                <button type="button" class="grid-tab" data-point-type="uniform" aria-pressed="false">👔 Uniform</button>
               </div>
-              <div class="filter-control">
-                <label for="classFilterSelect" class="class-filter-label">Class</label>
-                <select id="classFilterSelect" class="form-select class-filter-select">
-                  <option value="">All Classes</option>
-                </select>
-              </div>
-              <div class="filter-control filter-control-sort">
-                <label for="sortFilterSelect" class="class-filter-label">Sort</label>
-                <select id="sortFilterSelect" class="form-select class-filter-select">
-                  <option value="name" selected>Name (A–Z)</option>
-                  <option value="honor">Behaviour Points</option>
-                  <option value="uniform">Uniform points</option>
-                </select>
-              </div>
+
+              <search class="filter-toolbar" aria-label="Filter and sort students">
+                <div class="filter-control">
+                  <label for="houseFilterSelect" class="class-filter-label">House</label>
+                  <select id="houseFilterSelect" class="form-select class-filter-select">
+                    <option value="">All Houses</option>
+                    <option value="Green">🟢 Green</option>
+                    <option value="Blue">🔵 Blue</option>
+                    <option value="Yellow">🟡 Yellow</option>
+                    <option value="Red">🔴 Red</option>
+                    <option value="Orange">🟠 Orange</option>
+                  </select>
+                </div>
+                <div class="filter-control">
+                  <label for="classFilterSelect" class="class-filter-label">Class</label>
+                  <select id="classFilterSelect" class="form-select class-filter-select">
+                    <option value="">All Classes</option>
+                  </select>
+                </div>
+                <div class="filter-control filter-control-sort">
+                  <label for="sortFilterSelect" class="class-filter-label">Sort</label>
+                  <select id="sortFilterSelect" class="form-select class-filter-select">
+                    <option value="name" selected>Name (A–Z)</option>
+                    <option value="honor">Behaviour Points</option>
+                    <option value="uniform">Uniform points</option>
+                  </select>
+                </div>
+              </search>
             </div>
-          </div>
 
-          <!-- Filter indicator -->
-          <div id="filterIndicator" class="filter-indicator" style="display: none;">
-            <span id="filterLabel"></span>
-            <button id="clearFilterBtn" class="btn btn-small btn-ghost">Show All</button>
-          </div>
-
-          <!-- Student Grid -->
-          <div id="studentGrid" class="student-grid" style="display: none;"></div>
-        </div>
-      </main>
-    </div>
-
-    <!-- ============ MANAGEMENT VIEW ============ -->
-    <div id="manageView" style="display: none;">
-      <main class="manage-content">
-        <div class="manage-header">
-          <h2>Manage Students</h2>
-          <button id="backToDashboardBtn" class="btn btn-outline">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
-            </svg>
-            Back to Dashboard
-          </button>
-          <button id="resetMeritsBtn" class="btn btn-danger">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
-            </svg>
-            Reset All Points
-          </button>
-        </div>
-
-        <!-- Single Add -->
-        <div class="add-student-form">
-          <h3>Add Student</h3>
-          <div class="form-row">
-            <div class="form-group">
-              <label for="studentNameInput">Name</label>
-              <input type="text" id="studentNameInput" class="form-input" placeholder="Student name" autocomplete="off">
+            <!-- Filter indicator -->
+            <div id="filterIndicator" class="filter-indicator" hidden>
+              <span id="filterLabel"></span>
+              <button type="button" id="clearFilterBtn" class="btn btn-small btn-ghost">Show All</button>
             </div>
-            <div class="form-group" style="flex: 0 0 150px;">
-              <label for="studentHouseSelect">House</label>
-              <select id="studentHouseSelect" class="form-select">
-                <option value="" disabled selected>Select house</option>
-                <option value="Green" class="opt-green">🟢 Green</option>
-                <option value="Blue" class="opt-blue">🔵 Blue</option>
-                <option value="Yellow" class="opt-yellow">🟡 Yellow</option>
-                <option value="Red" class="opt-red">🔴 Red</option>
-                <option value="Orange" class="opt-orange">🟠 Orange</option>
-              </select>
-            </div>
-            <div class="form-group" style="flex: 0 0 130px;">
-              <label for="studentClassInput">Class</label>
-              <input type="text" id="studentClassInput" class="form-input" placeholder="e.g. 7A" autocomplete="off">
-            </div>
-            <div class="form-group" style="flex: 0 0 230px;">
-              <label for="studentEmailInput">Email</label>
-              <input type="email" id="studentEmailInput" class="form-input" placeholder="student@school.edu" autocomplete="off">
-            </div>
-            <button id="addStudentSingleBtn" class="btn btn-primary">Add Student</button>
-          </div>
-        </div>
 
-        <!-- Excel Upload -->
-        <div class="upload-toolbar">
-          <button id="downloadTemplateBtn" class="btn btn-outline">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
-            </svg>
-            Download Excel Template
-          </button>
+            <!-- Student Grid -->
+            <ul id="studentGrid" class="student-grid" aria-label="Students" hidden></ul>
+          </div>
         </div>
-        <div class="upload-area" id="uploadArea">
-          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
-          <h3>Import from Excel / CSV</h3>
-          <p>Drop a .xlsx, .xls, or .csv file here, or click to browse</p>
-          <input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
-        </div>
+      </section>
 
-        <!-- Upload Preview -->
-        <div id="uploadPreview" class="upload-preview">
-          <div class="preview-header">
-            <h3>Preview</h3>
-            <span id="previewCount" style="font-size:0.8rem;color:var(--color-text-tertiary);"></span>
-          </div>
-          <div class="preview-table-wrap">
-            <table class="preview-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Name</th>
-                  <th>House</th>
-                  <th>Class</th>
-                  <th>Email</th>
-                </tr>
-              </thead>
-              <tbody id="previewBody"></tbody>
-            </table>
-          </div>
-          <div class="preview-actions">
-            <button id="importBtn" class="btn btn-primary">Import All</button>
-            <button id="cancelPreviewBtn" class="btn btn-outline">Cancel</button>
-          </div>
-        </div>
-
-        <!-- Existing Student List -->
-        <div class="student-list-section">
-          <div class="student-list-header">
-            <h3>Current Students</h3>
-            <span id="manageStudentCount" class="student-count-badge">0</span>
-          </div>
-          <div class="student-table-wrap">
-            <table class="student-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>House</th>
-                  <th>Class</th>
-                  <th>Behaviour Points</th>
-                  <th>Uniform</th>
-                  <th>Email</th>
-                  <th style="width:60px;"></th>
-                </tr>
-              </thead>
-              <tbody id="manageStudentBody">
-                <tr>
-                  <td colspan="7" class="student-table-empty">No students yet. Add some above!</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </main>
-    </div>
-
-    <!-- ============ TEACHERS VIEW ============ -->
-    <div id="teachersView" style="display: none;">
-      <main class="manage-content">
-        <div class="manage-header">
-          <h2>Manage Teachers</h2>
-          <button id="backFromTeachersBtn" class="btn btn-outline">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
-            </svg>
-            Back to Dashboard
-          </button>
-        </div>
-
-        <!-- Add Teacher Form -->
-        <div class="add-student-form">
-          <h3>Add Authorized Teacher</h3>
-          <p style="font-size:0.82rem;color:var(--color-text-secondary);margin-bottom:14px;line-height:1.5;">
-            Enter a teacher's email to grant them access, or use the bulk field below to add multiple at once.
-          </p>
-          <div class="form-row" style="margin-bottom:14px;">
-            <div class="form-group">
-              <label for="teacherEmailInput">Email</label>
-              <input type="email" id="teacherEmailInput" class="form-input" placeholder="teacher@school.edu" autocomplete="off">
-            </div>
-            <div class="form-group">
-              <label for="teacherRoleSelect">Role</label>
-              <select id="teacherRoleSelect" class="form-select">
-                <option value="">Teacher</option>
-                <option value="LH">House Leader (LH)</option>
-              </select>
-            </div>
-            <button id="addTeacherBtn" class="btn btn-primary">Add Teacher</button>
-          </div>
-          <div class="form-row form-row-bulk">
-            <div class="form-group form-group-textarea">
-              <label for="teacherBulkInput">Bulk Add <span class="bulk-hint">— one email per line; use the Role select below for all of them</span></label>
-              <textarea id="teacherBulkInput" class="form-textarea" placeholder="teacher1@school.edu&#10;teacher2@school.edu&#10;teacher3@school.edu" rows="4" spellcheck="false"></textarea>
-            </div>
-            <div class="form-group">
-              <label for="teacherBulkRoleSelect">Role</label>
-              <select id="teacherBulkRoleSelect" class="form-select">
-                <option value="">Teacher</option>
-                <option value="LH">House Leader (LH)</option>
-              </select>
-            </div>
-            <button id="addTeachersBulkBtn" class="btn btn-primary">Add Teachers</button>
-          </div>
-        </div>
-
-        <!-- Teacher List -->
-        <div class="student-list-section">
-          <div class="student-list-header">
-            <h3>Authorized Teachers</h3>
-            <span id="teacherCount" class="student-count-badge">0</span>
-          </div>
-          <div class="student-table-wrap">
-            <table class="student-table">
-              <thead>
-                <tr>
-                  <th>Email</th>
-                  <th>Role</th>
-                  <th>Homeroom</th>
-                  <th style="width:60px;"></th>
-                </tr>
-              </thead>
-              <tbody id="teacherTableBody">
-                <tr>
-                  <td colspan="4" class="student-table-empty">No teachers added yet.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </main>
-    </div>
-
-    <!-- ============ SCOREBOARD VIEW ============ -->
-    <div id="scoreboardView" style="display: none;">
-      <main class="scoreboard-content">
-        <div class="manage-header">
-          <h2>🏆 House Scoreboard</h2>
-          <button id="backFromScoreboardBtn" class="btn btn-outline">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
-            </svg>
-            Back to Dashboard
-          </button>
-        </div>
-
-        <div class="scoreboard-tabs">
-          <button class="scoreboard-tab active" data-scoreboard-type="honor">🏅 Behaviour Points</button>
-          <button class="scoreboard-tab" data-scoreboard-type="uniform">👔 Uniform</button>
-        </div>
-
-        <div id="scoreboardContent" class="scoreboard-grid">
-          <div class="loading-state" style="padding:60px 20px;">
-            <div class="spinner"></div>
-            <p>Loading scoreboard...</p>
-          </div>
-        </div>
-      </main>
-    </div>
-
-    <!-- ============ LOG VIEW ============ -->
-    <div id="logView" style="display: none;">
-      <main class="manage-content">
-        <div class="manage-header">
-          <h2>Teacher Activity Log</h2>
-          <div class="log-header-actions">
-            <button id="topStudentsBtn" class="btn btn-outline" title="Top 5 students by behaviour and uniform points">🏆 Top Students</button>
-            <button id="topTeachersBtn" class="btn btn-outline" title="Top 5 teachers by points awarded, last school week (Mon–Fri)">🧑‍🏫 Top Teachers</button>
-            <button id="backFromLogBtn" class="btn btn-outline">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <!-- ============ MANAGEMENT VIEW ============ -->
+      <section id="manageView" class="view" aria-labelledby="manageTitle" hidden>
+        <div class="manage-content">
+          <div class="manage-header">
+            <h2 id="manageTitle">Manage Students</h2>
+            <button type="button" id="backToDashboardBtn" class="btn btn-outline">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
               </svg>
               Back to Dashboard
             </button>
+            <button type="button" id="resetMeritsBtn" class="btn btn-danger">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+              </svg>
+              Reset All Points
+            </button>
           </div>
-        </div>
 
-        <div class="student-list-section">
-          <div class="student-list-header">
-            <h3>Recent Merit Activity</h3>
-            <span id="logCount" class="student-count-badge">0</span>
-          </div>
-          <div class="log-filters">
-            <div class="filter-control">
-              <label for="logStudentFilter" class="class-filter-label">Student</label>
-              <select id="logStudentFilter" class="form-select class-filter-select">
-                <option value="">All students</option>
-              </select>
+          <!-- Single Add -->
+          <form id="addStudentForm" class="add-student-form" aria-labelledby="addStudentTitle">
+            <h3 id="addStudentTitle">Add Student</h3>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="studentNameInput">Name</label>
+                <input type="text" id="studentNameInput" name="name" class="form-input" placeholder="Student name" autocomplete="name" required>
+              </div>
+              <div class="form-group form-group-house">
+                <label for="studentHouseSelect">House</label>
+                <select id="studentHouseSelect" name="house" class="form-select" required>
+                  <option value="" disabled selected>Select house</option>
+                  <option value="Green" class="opt-green">🟢 Green</option>
+                  <option value="Blue" class="opt-blue">🔵 Blue</option>
+                  <option value="Yellow" class="opt-yellow">🟡 Yellow</option>
+                  <option value="Red" class="opt-red">🔴 Red</option>
+                  <option value="Orange" class="opt-orange">🟠 Orange</option>
+                </select>
+              </div>
+              <div class="form-group form-group-class">
+                <label for="studentClassInput">Class</label>
+                <input type="text" id="studentClassInput" name="className" class="form-input" placeholder="e.g. 7A" autocomplete="off">
+              </div>
+              <div class="form-group form-group-email">
+                <label for="studentEmailInput">Email</label>
+                <input type="email" id="studentEmailInput" name="email" class="form-input" placeholder="student@school.edu" autocomplete="email" spellcheck="false" autocapitalize="none">
+              </div>
+              <button type="submit" id="addStudentSingleBtn" class="btn btn-primary">Add Student</button>
             </div>
-            <div class="filter-control">
-              <label for="logTeacherFilter" class="class-filter-label">Teacher</label>
-              <select id="logTeacherFilter" class="form-select class-filter-select">
-                <option value="">All teachers</option>
-              </select>
-            </div>
-            <div class="filter-control">
-              <label for="logTypeFilter" class="class-filter-label">Type</label>
-              <select id="logTypeFilter" class="form-select class-filter-select" style="width:150px;">
-                <option value="">All types</option>
-                <option value="honor">Behaviour Point</option>
-                <option value="uniform">Uniform</option>
-              </select>
-            </div>
-            <div class="filter-control">
-              <label for="logDateFilter" class="class-filter-label">Date</label>
-              <select id="logDateFilter" class="form-select class-filter-select" style="width:150px;">
-                <option value="all" selected>All time</option>
-                <option value="today">Today</option>
-                <option value="yesterday">Yesterday</option>
-                <option value="last7">Last 7 days</option>
-                <option value="last30">Last 30 days</option>
-                <option value="custom">Pick a day…</option>
-              </select>
-              <input type="date" id="logDateInput" class="form-input" style="display:none;width:150px;padding:8px 10px;" title="Pick a day">
-            </div>
-          </div>
-          <div class="student-table-wrap">
-            <table class="student-table">
-              <thead>
-                <tr>
-                  <th>Student</th>
-                  <th>House</th>
-                  <th>Class</th>
-                  <th>Points</th>
-                  <th>Type</th>
-                  <th>Teacher (credited)</th>
-                  <th>Awarded by</th>
-                  <th>Time</th>
-                </tr>
-              </thead>
-              <tbody id="logTableBody">
-                <tr>
-                  <td colspan="8" class="student-table-empty">No merit activity yet.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div id="logLoadMoreWrap" class="log-load-more" style="display:none;">
-            <span id="logShowingStatus" class="log-showing-status"></span>
-            <button id="logLoadMoreBtn" class="btn btn-outline btn-small">Load more</button>
-          </div>
-        </div>
-      </main>
-    </div>
+          </form>
 
-    <!-- ============ ARCHIVE VIEW ============ -->
-    <div id="archiveView" style="display: none;">
-      <main class="manage-content">
-        <div class="manage-header">
-          <h2>🗄️ Status Archive</h2>
-          <div class="log-header-actions">
-            <button id="archiveNowBtn" class="btn btn-primary" title="Save a snapshot of every student and teacher, then download it">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <!-- Excel Upload -->
+          <div class="upload-toolbar">
+            <button type="button" id="downloadTemplateBtn" class="btn btn-outline">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
-              Archive current status
+              Download Excel Template
             </button>
-            <button id="backFromArchiveBtn" class="btn btn-outline">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          </div>
+          <label class="upload-area" id="uploadArea" for="fileInput">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <span class="upload-title">Import from Excel / CSV</span>
+            <span class="upload-hint">Drop a .xlsx, .xls, or .csv file here, or click to browse</span>
+            <input type="file" id="fileInput" class="visually-hidden" accept=".xlsx,.xls,.csv">
+          </label>
+
+          <!-- Upload Preview -->
+          <div id="uploadPreview" class="upload-preview" hidden>
+            <div class="preview-header">
+              <h3>Preview</h3>
+              <span id="previewCount" class="preview-count"></span>
+            </div>
+            <div class="preview-table-wrap">
+              <table class="preview-table">
+                <caption class="visually-hidden">Students parsed from the uploaded file</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">#</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">House</th>
+                    <th scope="col">Class</th>
+                    <th scope="col">Email</th>
+                  </tr>
+                </thead>
+                <tbody id="previewBody"></tbody>
+              </table>
+            </div>
+            <div class="preview-actions">
+              <button type="button" id="importBtn" class="btn btn-primary">Import All</button>
+              <button type="button" id="cancelPreviewBtn" class="btn btn-outline">Cancel</button>
+            </div>
+          </div>
+
+          <!-- Existing Student List -->
+          <div class="student-list-section">
+            <div class="student-list-header">
+              <h3>Current Students</h3>
+              <span id="manageStudentCount" class="student-count-badge">0</span>
+            </div>
+            <div class="student-table-wrap">
+              <table class="student-table">
+                <caption class="visually-hidden">Current students</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">House</th>
+                    <th scope="col">Class</th>
+                    <th scope="col">Behaviour Points</th>
+                    <th scope="col">Uniform</th>
+                    <th scope="col">Email</th>
+                    <th scope="col" class="col-actions"><span class="visually-hidden">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody id="manageStudentBody">
+                  <tr>
+                    <td colspan="7" class="student-table-empty">No students yet. Add some above!</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ TEACHERS VIEW ============ -->
+      <section id="teachersView" class="view" aria-labelledby="teachersTitle" hidden>
+        <div class="manage-content">
+          <div class="manage-header">
+            <h2 id="teachersTitle">Manage Teachers</h2>
+            <button type="button" id="backFromTeachersBtn" class="btn btn-outline">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
               </svg>
               Back to Dashboard
             </button>
           </div>
-        </div>
 
-        <p id="archiveIntro" class="archive-intro">
-          Saving an archive captures every student's points, house and class plus every teacher's role and homeroom at this moment. It is stored in the app and can be downloaded as an Excel file. Archives are a read-only record — they never change live data.
-        </p>
+          <!-- Add Teacher Form -->
+          <form id="addTeacherForm" class="add-student-form" aria-labelledby="addTeacherTitle">
+            <h3 id="addTeacherTitle">Add Authorized Teacher</h3>
+            <p class="form-intro">Enter a teacher’s email to grant them access, or use the bulk form below to add multiple at once.</p>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="teacherEmailInput">Email</label>
+                <input type="email" id="teacherEmailInput" name="email" class="form-input" placeholder="teacher@school.edu" autocomplete="email" spellcheck="false" autocapitalize="none" required>
+              </div>
+              <div class="form-group">
+                <label for="teacherRoleSelect">Role</label>
+                <select id="teacherRoleSelect" name="role" class="form-select">
+                  <option value="">Teacher</option>
+                  <option value="LH">House Leader (LH)</option>
+                </select>
+              </div>
+              <button type="submit" id="addTeacherBtn" class="btn btn-primary">Add Teacher</button>
+            </div>
+          </form>
 
-        <div class="student-list-section">
-          <div class="student-list-header">
-            <h3>Saved Archives</h3>
-            <span id="archiveCount" class="student-count-badge">0</span>
+          <form id="addTeachersBulkForm" class="add-student-form" aria-labelledby="addTeachersBulkTitle">
+            <h3 id="addTeachersBulkTitle">Bulk Add Teachers</h3>
+            <div class="form-row form-row-bulk">
+              <div class="form-group form-group-textarea">
+                <label for="teacherBulkInput">Email addresses <span class="bulk-hint">— one per line; the role applies to all of them</span></label>
+                <textarea id="teacherBulkInput" name="emails" class="form-textarea" placeholder="teacher1@school.edu&#10;teacher2@school.edu&#10;teacher3@school.edu" rows="4" spellcheck="false" autocapitalize="none"></textarea>
+              </div>
+              <div class="form-group">
+                <label for="teacherBulkRoleSelect">Role</label>
+                <select id="teacherBulkRoleSelect" name="role" class="form-select">
+                  <option value="">Teacher</option>
+                  <option value="LH">House Leader (LH)</option>
+                </select>
+              </div>
+              <button type="submit" id="addTeachersBulkBtn" class="btn btn-primary">Add Teachers</button>
+            </div>
+          </form>
+
+          <!-- Teacher List -->
+          <div class="student-list-section">
+            <div class="student-list-header">
+              <h3>Authorized Teachers</h3>
+              <span id="teacherCount" class="student-count-badge">0</span>
+            </div>
+            <div class="student-table-wrap">
+              <table class="student-table">
+                <caption class="visually-hidden">Authorized teachers</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Email</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Homeroom</th>
+                    <th scope="col" class="col-actions"><span class="visually-hidden">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody id="teacherTableBody">
+                  <tr>
+                    <td colspan="4" class="student-table-empty">No teachers added yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-          <div class="student-table-wrap">
-            <table class="student-table">
-              <thead>
-                <tr>
-                  <th>Archived at</th>
-                  <th>By</th>
-                  <th>Label</th>
-                  <th>Students</th>
-                  <th>Teachers</th>
-                  <th style="width:190px;"></th>
-                </tr>
-              </thead>
-              <tbody id="archiveTableBody">
-                <tr><td colspan="6" class="student-table-empty">Loading archives…</td></tr>
-              </tbody>
-            </table>
+        </div>
+      </section>
+
+      <!-- ============ SCOREBOARD VIEW ============ -->
+      <section id="scoreboardView" class="view" aria-labelledby="scoreboardTitle" hidden>
+        <div class="scoreboard-content">
+          <div class="manage-header">
+            <h2 id="scoreboardTitle">🏆 House Scoreboard</h2>
+            <button type="button" id="backFromScoreboardBtn" class="btn btn-outline">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+              </svg>
+              Back to Dashboard
+            </button>
+          </div>
+
+          <div class="scoreboard-tabs" role="group" aria-label="Scoreboard point type">
+            <button type="button" class="scoreboard-tab" data-scoreboard-type="honor" aria-pressed="true">🏅 Behaviour Points</button>
+            <button type="button" class="scoreboard-tab" data-scoreboard-type="uniform" aria-pressed="false">👔 Uniform</button>
+          </div>
+
+          <div id="scoreboardContent" class="scoreboard-grid" aria-live="polite">
+            <div class="loading-state" role="status">
+              <div class="spinner" aria-hidden="true"></div>
+              <p>Loading scoreboard…</p>
+            </div>
           </div>
         </div>
-      </main>
-    </div>
+      </section>
 
-    <!-- ============ STUDENT VIEW ============ -->
-    <div id="studentView" style="display: none;">
-      <main class="student-content">
-        <div class="student-profile-card">
-          <p id="studentProfileEmpty" class="student-profile-empty" style="display: none;">
-            No student account is linked to this email yet. Contact your administrator.
+      <!-- ============ LOG VIEW ============ -->
+      <section id="logView" class="view" aria-labelledby="logTitle" hidden>
+        <div class="manage-content">
+          <div class="manage-header">
+            <h2 id="logTitle">Teacher Activity Log</h2>
+            <div class="log-header-actions">
+              <button type="button" id="topStudentsBtn" class="btn btn-outline" title="Top 5 students by behaviour and uniform points">🏆 Top Students</button>
+              <button type="button" id="topTeachersBtn" class="btn btn-outline" title="Top 5 teachers by points awarded, last school week (Mon–Fri)">🧑‍🏫 Top Teachers</button>
+              <button type="button" id="backFromLogBtn" class="btn btn-outline">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+                </svg>
+                Back to Dashboard
+              </button>
+            </div>
+          </div>
+
+          <div class="student-list-section">
+            <div class="student-list-header">
+              <h3>Recent Merit Activity</h3>
+              <span id="logCount" class="student-count-badge">0</span>
+            </div>
+            <search class="log-filters" aria-label="Filter activity log">
+              <div class="filter-control">
+                <label for="logStudentFilter" class="class-filter-label">Student</label>
+                <select id="logStudentFilter" class="form-select class-filter-select">
+                  <option value="">All students</option>
+                </select>
+              </div>
+              <div class="filter-control">
+                <label for="logTeacherFilter" class="class-filter-label">Teacher</label>
+                <select id="logTeacherFilter" class="form-select class-filter-select">
+                  <option value="">All teachers</option>
+                </select>
+              </div>
+              <div class="filter-control">
+                <label for="logTypeFilter" class="class-filter-label">Type</label>
+                <select id="logTypeFilter" class="form-select class-filter-select">
+                  <option value="">All types</option>
+                  <option value="honor">Behaviour Point</option>
+                  <option value="uniform">Uniform</option>
+                </select>
+              </div>
+              <div class="filter-control">
+                <label for="logDateFilter" class="class-filter-label">Date</label>
+                <select id="logDateFilter" class="form-select class-filter-select">
+                  <option value="all" selected>All time</option>
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="last7">Last 7 days</option>
+                  <option value="last30">Last 30 days</option>
+                  <option value="custom">Pick a day…</option>
+                </select>
+                <input type="date" id="logDateInput" class="form-input log-date-input" title="Pick a day" hidden>
+                <label for="logDateInput" class="visually-hidden">Pick a day</label>
+              </div>
+            </search>
+            <div class="student-table-wrap">
+              <table class="student-table">
+                <caption class="visually-hidden">Recent merit activity</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Student</th>
+                    <th scope="col">House</th>
+                    <th scope="col">Class</th>
+                    <th scope="col">Points</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Teacher (credited)</th>
+                    <th scope="col">Awarded by</th>
+                    <th scope="col">Time</th>
+                  </tr>
+                </thead>
+                <tbody id="logTableBody">
+                  <tr>
+                    <td colspan="8" class="student-table-empty">No merit activity yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="logLoadMoreWrap" class="log-load-more" hidden>
+              <span id="logShowingStatus" class="log-showing-status"></span>
+              <button type="button" id="logLoadMoreBtn" class="btn btn-outline btn-small">Load more</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ ARCHIVE VIEW ============ -->
+      <section id="archiveView" class="view" aria-labelledby="archiveTitle" hidden>
+        <div class="manage-content">
+          <div class="manage-header">
+            <h2 id="archiveTitle">🗄️ Status Archive</h2>
+            <div class="log-header-actions">
+              <button type="button" id="archiveNowBtn" class="btn btn-primary" title="Save a snapshot of every student and teacher, then download it">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                Archive current status
+              </button>
+              <button type="button" id="backFromArchiveBtn" class="btn btn-outline">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+                </svg>
+                Back to Dashboard
+              </button>
+            </div>
+          </div>
+
+          <p id="archiveIntro" class="archive-intro">
+            Saving an archive captures every student’s points, house and class plus every teacher’s role and homeroom at this moment. It is stored in the app and can be downloaded as an Excel file. Archives are a read-only record — they never change live data.
           </p>
-          <div class="student-profile-points">
-            <div class="student-profile-point">
-              <span class="point-label point-label-honor">Behaviour Point</span>
-              <span id="studentProfileHonor" class="student-profile-point-value">0</span>
+
+          <div class="student-list-section">
+            <div class="student-list-header">
+              <h3>Saved Archives</h3>
+              <span id="archiveCount" class="student-count-badge">0</span>
             </div>
-            <div class="student-profile-point">
-              <span class="point-label point-label-uniform">Uniform</span>
-              <span id="studentProfileUniform" class="student-profile-point-value">0</span>
+            <div class="student-table-wrap">
+              <table class="student-table">
+                <caption class="visually-hidden">Saved archives</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Archived at</th>
+                    <th scope="col">By</th>
+                    <th scope="col">Label</th>
+                    <th scope="col">Students</th>
+                    <th scope="col">Teachers</th>
+                    <th scope="col" class="col-actions"><span class="visually-hidden">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody id="archiveTableBody">
+                  <tr><td colspan="6" class="student-table-empty">Loading archives…</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
-      </main>
-    </div>
+      </section>
 
-    <!-- Access Denied -->
-    <div id="accessDenied" class="error-state" style="display: none;">
-      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-        <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-      </svg>
-      <h3>Access Denied</h3>
-      <p>Your account is not authorized to use this system. Please contact your school administrator.</p>
-      <div class="uid-help">
-        <p>Your account UID (for setup):</p>
-        <code id="userUidDisplay" class="uid-copy">Loading...</code>
-        <button id="copyUidBtn" class="btn btn-small btn-outline">Copy UID</button>
-      </div>
-      <button id="logoutFromDeniedBtn" class="btn btn-outline" style="margin-top: 8px;">Sign Out</button>
-    </div>
+      <!-- ============ STUDENT VIEW ============ -->
+      <section id="studentView" class="view" aria-labelledby="studentViewTitle" hidden>
+        <div class="student-content">
+          <h2 id="studentViewTitle" class="visually-hidden">My points</h2>
+          <div class="student-profile-card">
+            <p id="studentProfileEmpty" class="student-profile-empty" hidden>
+              No student account is linked to this email yet. Contact your administrator.
+            </p>
+            <div class="student-profile-points">
+              <div class="student-profile-point">
+                <span class="point-label point-label-honor">Behaviour Point</span>
+                <span id="studentProfileHonor" class="student-profile-point-value">0</span>
+              </div>
+              <div class="student-profile-point">
+                <span class="point-label point-label-uniform">Uniform</span>
+                <span id="studentProfileUniform" class="student-profile-point-value">0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-    <!-- Footer -->
+      <!-- Access Denied -->
+      <section id="accessDenied" class="error-state access-denied" role="alert" aria-labelledby="accessDeniedTitle" hidden>
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+        <h2 id="accessDeniedTitle">Access Denied</h2>
+        <p>Your account is not authorized to use this system. Please contact your school administrator.</p>
+        <div class="uid-help">
+          <p>Your account UID (for setup):</p>
+          <code id="userUidDisplay" class="uid-copy">Loading…</code>
+          <button type="button" id="copyUidBtn" class="btn btn-small btn-outline">Copy UID</button>
+        </div>
+        <button type="button" id="logoutFromDeniedBtn" class="btn btn-outline">Sign Out</button>
+      </section>
+    </main>
+
     <footer class="dashboard-footer">
       <p>SISB Behaviour Point — Merit System</p>
     </footer>
-
-    <!-- ============ TOP STUDENTS MODAL ============ -->
-    <div id="topStudentsModal" class="modal-overlay" style="display: none;">
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="topStudentsTitle">
-        <div class="modal-header">
-          <div>
-            <h3 id="topStudentsTitle">🏆 Top 5 Students</h3>
-            <p id="topStudentsSubtitle" class="modal-subtitle">Highest behaviour and uniform points</p>
-          </div>
-          <button id="topStudentsCloseBtn" class="btn-icon" title="Close">✕</button>
-        </div>
-        <div class="scope-toggle">
-          <button id="topStudentsWeekScopeBtn" class="scope-btn active" title="Rank by points received in one school week">Last school week</button>
-          <button id="topStudentsAllScopeBtn" class="scope-btn" title="Rank by all-time point totals">All time</button>
-        </div>
-        <div id="topStudentsWeekNav" class="week-nav">
-          <button id="topStudentsPrevBtn" class="btn btn-outline btn-small" title="Previous school week">◀ Prev week</button>
-          <span id="topStudentsWeekLabel" class="week-label"></span>
-          <button id="topStudentsNextBtn" class="btn btn-outline btn-small" title="Next school week">Next week ▶</button>
-        </div>
-        <div class="top-columns">
-          <div class="top-column">
-            <div class="history-breakdown-title">🏅 Behaviour Points</div>
-            <div id="topBehaviorList" class="top-list"></div>
-          </div>
-          <div class="top-column">
-            <div class="history-breakdown-title">👔 Uniform Points</div>
-            <div id="topUniformList" class="top-list"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ============ TOP TEACHERS MODAL ============ -->
-    <div id="topTeachersModal" class="modal-overlay" style="display: none;">
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="topTeachersTitle">
-        <div class="modal-header">
-          <div>
-            <h3 id="topTeachersTitle">🧑‍🏫 Top 5 Teachers</h3>
-            <p id="topTeachersSubtitle" class="modal-subtitle">Most behaviour and uniform points awarded in the school week</p>
-          </div>
-          <button id="topTeachersCloseBtn" class="btn-icon" title="Close">✕</button>
-        </div>
-        <div class="scope-toggle">
-          <button id="topTeachersWeekScopeBtn" class="scope-btn active" title="Rank by points awarded in one school week">Last school week</button>
-          <button id="topTeachersAllScopeBtn" class="scope-btn" title="Rank by points awarded of all time">All time</button>
-        </div>
-        <div id="topTeachersWeekNav" class="week-nav">
-          <button id="topTeachersPrevBtn" class="btn btn-outline btn-small" title="Previous school week">◀ Prev week</button>
-          <span id="topTeachersWeekLabel" class="week-label"></span>
-          <button id="topTeachersNextBtn" class="btn btn-outline btn-small" title="Next school week">Next week ▶</button>
-        </div>
-        <div class="top-columns">
-          <div class="top-column">
-            <div class="history-breakdown-title">🏅 Behaviour Points</div>
-            <div id="topTeachersBehaviorList" class="top-list"></div>
-          </div>
-          <div class="top-column">
-            <div class="history-breakdown-title">👔 Uniform Points</div>
-            <div id="topTeachersUniformList" class="top-list"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ============ STUDENT HISTORY MODAL ============ -->
-    <div id="studentHistoryModal" class="modal-overlay" style="display: none;">
-      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="historyStudentName">
-        <div class="modal-header">
-          <div class="modal-title-wrap">
-            <div id="historyStudentAvatar" class="student-avatar">--</div>
-            <div>
-              <h3 id="historyStudentName">Student</h3>
-              <p id="historyStudentMeta" class="modal-subtitle"></p>
-            </div>
-          </div>
-          <button id="historyCloseBtn" class="btn-icon" title="Close">✕</button>
-        </div>
-        <div id="historySummary" class="history-summary"></div>
-        <div id="historyTeacherBreakdown" class="history-breakdown"></div>
-        <div class="history-list-wrap">
-          <table class="student-table">
-            <thead>
-              <tr>
-                <th>Points</th>
-                <th>Type</th>
-                <th>Teacher</th>
-                <th>Time</th>
-              </tr>
-            </thead>
-            <tbody id="historyTableBody">
-              <tr><td colspan="4" class="student-table-empty">Loading…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- ============ ARCHIVE DETAIL MODAL ============ -->
-    <div id="archiveDetailModal" class="modal-overlay" style="display: none;">
-      <div class="modal-dialog modal-dialog-wide" role="dialog" aria-modal="true" aria-labelledby="archiveDetailTitle">
-        <div class="modal-header">
-          <div>
-            <h3 id="archiveDetailTitle">Archive</h3>
-            <p id="archiveDetailMeta" class="modal-subtitle"></p>
-          </div>
-          <button id="archiveDetailCloseBtn" class="btn-icon" title="Close">✕</button>
-        </div>
-        <div id="archiveDetailSummary" class="archive-detail-summary"></div>
-        <div class="archive-detail-block">
-          <div class="history-breakdown-title">🎓 Students</div>
-          <div class="student-table-wrap archive-detail-wrap">
-            <table class="student-table">
-              <thead><tr><th>Name</th><th>House</th><th>Class</th><th>Behaviour</th><th>Uniform</th><th>Email</th></tr></thead>
-              <tbody id="archiveDetailStudentsBody"></tbody>
-            </table>
-          </div>
-          <p id="archiveDetailStudentsNote" class="archive-detail-note"></p>
-        </div>
-        <div class="archive-detail-block">
-          <div class="history-breakdown-title">🧑‍🏫 Teachers</div>
-          <div class="student-table-wrap archive-detail-wrap">
-            <table class="student-table">
-              <thead><tr><th>Email</th><th>Role</th><th>Homeroom</th></tr></thead>
-              <tbody id="archiveDetailTeachersBody"></tbody>
-            </table>
-          </div>
-          <p id="archiveDetailTeachersNote" class="archive-detail-note"></p>
-        </div>
-        <div class="preview-actions">
-          <button id="archiveDetailDownloadBtn" class="btn btn-primary">⬇️ Download this archive</button>
-        </div>
-      </div>
-    </div>
   </div>
 
+  <!-- ============ TOP STUDENTS DIALOG ============ -->
+  <dialog id="topStudentsModal" class="modal-dialog" aria-labelledby="topStudentsTitle" closedby="any">
+    <div class="modal-header">
+      <div>
+        <h2 id="topStudentsTitle">🏆 Top 5 Students</h2>
+        <p id="topStudentsSubtitle" class="modal-subtitle">Highest behaviour and uniform points</p>
+      </div>
+      <button type="button" id="topStudentsCloseBtn" class="btn-icon" title="Close" aria-label="Close top students">✕</button>
+    </div>
+    <div class="scope-toggle" role="group" aria-label="Ranking scope">
+      <button type="button" id="topStudentsWeekScopeBtn" class="scope-btn" aria-pressed="true" title="Rank by points received in one school week">Last school week</button>
+      <button type="button" id="topStudentsAllScopeBtn" class="scope-btn" aria-pressed="false" title="Rank by all-time point totals">All time</button>
+    </div>
+    <div id="topStudentsWeekNav" class="week-nav">
+      <button type="button" id="topStudentsPrevBtn" class="btn btn-outline btn-small" title="Previous school week">◀ Prev week</button>
+      <span id="topStudentsWeekLabel" class="week-label"></span>
+      <button type="button" id="topStudentsNextBtn" class="btn btn-outline btn-small" title="Next school week">Next week ▶</button>
+    </div>
+    <div class="top-columns">
+      <div class="top-column">
+        <h3 id="topBehaviorTitle" class="history-breakdown-title">🏅 Behaviour Points</h3>
+        <div id="topBehaviorList" class="top-list"></div>
+      </div>
+      <div class="top-column">
+        <h3 id="topUniformTitle" class="history-breakdown-title">👔 Uniform Points</h3>
+        <div id="topUniformList" class="top-list"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ============ TOP TEACHERS DIALOG ============ -->
+  <dialog id="topTeachersModal" class="modal-dialog" aria-labelledby="topTeachersTitle" closedby="any">
+    <div class="modal-header">
+      <div>
+        <h2 id="topTeachersTitle">🧑‍🏫 Top 5 Teachers</h2>
+        <p id="topTeachersSubtitle" class="modal-subtitle">Most behaviour and uniform points awarded in the school week</p>
+      </div>
+      <button type="button" id="topTeachersCloseBtn" class="btn-icon" title="Close" aria-label="Close top teachers">✕</button>
+    </div>
+    <div class="scope-toggle" role="group" aria-label="Ranking scope">
+      <button type="button" id="topTeachersWeekScopeBtn" class="scope-btn" aria-pressed="true" title="Rank by points awarded in one school week">Last school week</button>
+      <button type="button" id="topTeachersAllScopeBtn" class="scope-btn" aria-pressed="false" title="Rank by points awarded of all time">All time</button>
+    </div>
+    <div id="topTeachersWeekNav" class="week-nav">
+      <button type="button" id="topTeachersPrevBtn" class="btn btn-outline btn-small" title="Previous school week">◀ Prev week</button>
+      <span id="topTeachersWeekLabel" class="week-label"></span>
+      <button type="button" id="topTeachersNextBtn" class="btn btn-outline btn-small" title="Next school week">Next week ▶</button>
+    </div>
+    <div class="top-columns">
+      <div class="top-column">
+        <h3 id="topTeachersBehaviorTitle" class="history-breakdown-title">🏅 Behaviour Points</h3>
+        <div id="topTeachersBehaviorList" class="top-list"></div>
+      </div>
+      <div class="top-column">
+        <h3 id="topTeachersUniformTitle" class="history-breakdown-title">👔 Uniform Points</h3>
+        <div id="topTeachersUniformList" class="top-list"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ============ STUDENT HISTORY DIALOG ============ -->
+  <dialog id="studentHistoryModal" class="modal-dialog" aria-labelledby="historyStudentName" closedby="any">
+    <div class="modal-header">
+      <div class="modal-title-wrap">
+        <div id="historyStudentAvatar" class="student-avatar" aria-hidden="true">--</div>
+        <div>
+          <h2 id="historyStudentName">Student</h2>
+          <p id="historyStudentMeta" class="modal-subtitle"></p>
+        </div>
+      </div>
+      <button type="button" id="historyCloseBtn" class="btn-icon" title="Close" aria-label="Close point history">✕</button>
+    </div>
+    <div id="historySummary" class="history-summary"></div>
+    <div id="historyTeacherBreakdown" class="history-breakdown"></div>
+    <div class="history-list-wrap">
+      <table class="student-table">
+        <caption class="visually-hidden">Point history for this student</caption>
+        <thead>
+          <tr>
+            <th scope="col">Points</th>
+            <th scope="col">Type</th>
+            <th scope="col">Teacher</th>
+            <th scope="col">Time</th>
+          </tr>
+        </thead>
+        <tbody id="historyTableBody">
+          <tr><td colspan="4" class="student-table-empty">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <!-- ============ ARCHIVE DETAIL DIALOG ============ -->
+  <dialog id="archiveDetailModal" class="modal-dialog modal-dialog-wide" aria-labelledby="archiveDetailTitle" closedby="any">
+    <div class="modal-header">
+      <div>
+        <h2 id="archiveDetailTitle">Archive</h2>
+        <p id="archiveDetailMeta" class="modal-subtitle"></p>
+      </div>
+      <button type="button" id="archiveDetailCloseBtn" class="btn-icon" title="Close" aria-label="Close archive details">✕</button>
+    </div>
+    <div id="archiveDetailSummary" class="archive-detail-summary"></div>
+    <section class="archive-detail-block" aria-labelledby="archiveStudentsTitle">
+      <h3 id="archiveStudentsTitle" class="history-breakdown-title">🎓 Students</h3>
+      <div class="student-table-wrap archive-detail-wrap">
+        <table class="student-table">
+          <caption class="visually-hidden">Students in this archive</caption>
+          <thead><tr><th scope="col">Name</th><th scope="col">House</th><th scope="col">Class</th><th scope="col">Behaviour</th><th scope="col">Uniform</th><th scope="col">Email</th></tr></thead>
+          <tbody id="archiveDetailStudentsBody"></tbody>
+        </table>
+      </div>
+      <p id="archiveDetailStudentsNote" class="archive-detail-note"></p>
+    </section>
+    <section class="archive-detail-block" aria-labelledby="archiveTeachersTitle">
+      <h3 id="archiveTeachersTitle" class="history-breakdown-title">🧑‍🏫 Teachers</h3>
+      <div class="student-table-wrap archive-detail-wrap">
+        <table class="student-table">
+          <caption class="visually-hidden">Teachers in this archive</caption>
+          <thead><tr><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Homeroom</th></tr></thead>
+          <tbody id="archiveDetailTeachersBody"></tbody>
+        </table>
+      </div>
+      <p id="archiveDetailTeachersNote" class="archive-detail-note"></p>
+    </section>
+    <div class="preview-actions modal-actions">
+      <button type="button" id="archiveDetailDownloadBtn" class="btn btn-primary">⬇️ Download this archive</button>
+    </div>
+  </dialog>
+
+  <!-- ============ CONFIRMATION DIALOG ============ -->
+  <dialog id="confirmDialog" class="modal-dialog modal-dialog-confirm" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <form method="dialog">
+      <div class="modal-header">
+        <h2 id="confirmTitle">Are you sure?</h2>
+      </div>
+      <p id="confirmMessage" class="confirm-message"></p>
+      <div class="modal-actions">
+        <button type="submit" value="cancel" class="btn btn-outline" autofocus>Cancel</button>
+        <button type="submit" value="confirm" id="confirmConfirmBtn" class="btn btn-danger">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ============ PROMPT DIALOG ============ -->
+  <dialog id="promptDialog" class="modal-dialog modal-dialog-confirm" aria-labelledby="promptTitle">
+    <form method="dialog">
+      <div class="modal-header">
+        <h2 id="promptTitle">Edit email</h2>
+      </div>
+      <div class="prompt-body">
+        <div class="form-group">
+          <label for="promptInput">Email address</label>
+          <input type="email" id="promptInput" name="email" class="form-input" placeholder="student@school.edu" autocomplete="email" spellcheck="false" autocapitalize="none" autofocus>
+          <p class="form-hint">Leave blank to clear the email. The address must match the student’s school Google account.</p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="promptCancelBtn" class="btn btn-outline">Cancel</button>
+        <button type="submit" value="save" id="promptSaveBtn" class="btn btn-primary">Save email</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ============ TEMPLATES ============ -->
+  <template id="toastTemplate">
+    <div class="toast" popover="manual">
+      <span class="toast-message"></span>
+      <button type="button" class="toast-close btn-icon" aria-label="Dismiss notification">✕</button>
+    </div>
+  </template>
+
   <!-- ============ APP ============ -->
-  <script type="module" src="app.js?v=14"></script>
+  <script type="module" src="app.js?v=16"></script>
 </body>
 </html>

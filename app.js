@@ -42,7 +42,7 @@ const auth = getAuth(app);
 let db;
 let getFirestore, initializeFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc,
   updateDoc, deleteDoc, increment, runTransaction, query, where, onSnapshot, orderBy,
-  limit, serverTimestamp, writeBatch, Timestamp,
+  limit, startAfter, serverTimestamp, writeBatch, Timestamp,
   persistentLocalCache, persistentMultipleTabManager;
 
 let firestoreReady = null;
@@ -52,7 +52,7 @@ function loadFirestore() {
     .then((fs) => {
       ({ getFirestore, initializeFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc,
          updateDoc, deleteDoc, increment, runTransaction, query, where, onSnapshot, orderBy,
-         limit, serverTimestamp, writeBatch, Timestamp,
+         limit, startAfter, serverTimestamp, writeBatch, Timestamp,
          persistentLocalCache, persistentMultipleTabManager } = fs);
       try {
         // Persistent IndexedDB cache: reads satisfied from the local cache are
@@ -73,6 +73,17 @@ function loadFirestore() {
   return firestoreReady;
 }
 const provider = new GoogleAuthProvider();
+
+// Activate the async font stylesheet once loaded. The CSP forbids the
+// old inline onload handler, so the swap happens here instead.
+const fontCss = document.getElementById("fontCss");
+if (fontCss) {
+  const enableFont = () => { fontCss.media = "all"; };
+  let fontReady = false;
+  try { fontReady = Boolean(fontCss.sheet); } catch { fontReady = false; }
+  if (fontReady) enableFont();
+  else fontCss.addEventListener("load", enableFont);
+}
 
 /* ========================================
    HOUSES
@@ -183,12 +194,15 @@ const $ = (sel) => document.querySelector(sel);
 
 const loginScreen       = $("#loginScreen");
 const dashboardScreen   = $("#dashboardScreen");
+const appMain           = $("#appMain");
 const googleSignInBtn   = $("#googleSignInBtn");
 const logoutBtn         = $("#logoutBtn");
 const logoutFromDeniedBtn = $("#logoutFromDeniedBtn");
 const userAvatar        = $("#userAvatar");
 const userEmail         = $("#userEmail");
 const toastContainer    = $("#toastContainer");
+const toastTemplate     = $("#toastTemplate");
+const srAnnouncements   = $("#srAnnouncements");
 
 /* Dashboard view */
 const dashboardView     = $("#dashboardView");
@@ -252,6 +266,20 @@ const importBtn         = $("#importBtn");
 const cancelPreviewBtn  = $("#cancelPreviewBtn");
 const manageStudentBody = $("#manageStudentBody");
 const manageStudentCount = $("#manageStudentCount");
+
+/* Management forms */
+const addStudentForm      = $("#addStudentForm");
+const addTeacherForm      = $("#addTeacherForm");
+const addTeachersBulkForm = $("#addTeachersBulkForm");
+
+/* Confirmation + prompt dialogs */
+const confirmDialog     = $("#confirmDialog");
+const confirmTitle      = $("#confirmTitle");
+const confirmMessage    = $("#confirmMessage");
+const confirmConfirmBtn = $("#confirmConfirmBtn");
+const promptDialog      = $("#promptDialog");
+const promptTitle       = $("#promptTitle");
+const promptInput       = $("#promptInput");
 
 /* Student view */
 const studentView           = $("#studentView");
@@ -347,7 +375,12 @@ let logTeacherFilterValue = "";
 let logTypeFilterValue = "";
 let logDateFilterValue = "all";
 let logDateCustomValue = "";
-let logLimit = 200;
+const LOG_PAGE_SIZE = 200;
+const LOG_MORE_SIZE = 300;
+let logLiveEntries = [];
+let logOlderEntries = [];
+let logLastLiveDoc = null;
+let logLastLoadedDoc = null;
 let logHasMore = false;
 let logStudentFilterValue = "";
 let unsubscribeHistory = null;
@@ -358,22 +391,243 @@ let topTeacherScope = "week"; // "week" | "all"
 let allArchives = [];
 let unsubscribeArchives = null;
 let openArchiveId = null; // archive currently shown in the detail modal
+let gridRenderKey = ""; // filter/sort state the grid was last rendered with
+const archiveFullCache = new Map(); // full archive docs, fetched on demand
 
 /* Student history modal refs (DOM elements defined above). */
 
 /* ========================================
-   TOAST SYSTEM
+   SCREEN READER ANNOUNCEMENTS
    ======================================== */
-function showToast(message, type = "info") {
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  toast.textContent = message;
-  toastContainer.appendChild(toast);
-  setTimeout(() => {
-    toast.classList.add("toast-out");
-    setTimeout(() => toast.remove(), 300);
-  }, 2500);
+let announceTimer = 0;
+function announce(message) {
+  if (!message) return;
+  if (typeof document.ariaNotify === "function") {
+    try {
+      document.ariaNotify(message);
+      return;
+    } catch {
+      // Fall through to the live region if the API is blocked.
+    }
+  }
+  if (!srAnnouncements) return;
+  clearTimeout(announceTimer);
+  srAnnouncements.textContent = "";
+  announceTimer = setTimeout(() => {
+    srAnnouncements.textContent = message;
+  }, 50);
 }
+
+/* ========================================
+   TOAST SYSTEM — popover="manual"
+   ======================================== */
+const TOAST_DURATION = 3500;
+const activeToasts = [];
+let toastSeq = 0;
+let focusBeforeToast = null;
+
+function layoutToasts() {
+  // Toasts stack upward from the bottom edge: the newest toast (the last one
+  // in the list) sits closest to the corner, older ones move up.
+  let offset = 0;
+  for (let i = activeToasts.length - 1; i >= 0; i--) {
+    const toast = activeToasts[i];
+    toast.style.setProperty("--toast-offset", `${offset}px`);
+    offset += toast.offsetHeight + 8;
+  }
+}
+
+function removeToast(toast) {
+  if (!toast || !toast.isConnected) return;
+  const hadFocus = Boolean(toast._hadFocus) || toast.contains(document.activeElement);
+  const index = activeToasts.indexOf(toast);
+  if (index >= 0) activeToasts.splice(index, 1);
+  toast.remove();
+  layoutToasts();
+  if (!hadFocus) return;
+  const next = activeToasts[0];
+  if (next) {
+    next.querySelector(".toast-close")?.focus();
+  } else if (focusBeforeToast && focusBeforeToast.isConnected) {
+    focusBeforeToast.focus({ preventScroll: true });
+    focusBeforeToast = null;
+  }
+}
+
+function hideToast(toast) {
+  if (!toast || !toast.isConnected) return;
+  toast._hadFocus = toast.contains(document.activeElement);
+  clearTimeout(toast._timer);
+  if ("popover" in HTMLElement.prototype) {
+    if (toast.matches(":popover-open")) toast.hidePopover();
+    setTimeout(() => removeToast(toast), 220);
+  } else {
+    removeToast(toast);
+  }
+}
+
+function startToastTimer(toast) {
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => hideToast(toast), TOAST_DURATION);
+}
+
+function showToast(message, type = "info") {
+  if (!toastContainer || !toastTemplate) return;
+
+  announce(message);
+
+  if (activeToasts.length === 0) focusBeforeToast = document.activeElement;
+
+  const toast = toastTemplate.content.firstElementChild.cloneNode(true);
+  toast.id = `toast-${++toastSeq}`;
+  toast.classList.add(`toast-${type === "success" || type === "error" ? type : "info"}`);
+  toast.querySelector(".toast-message").textContent = message;
+
+  // Declarative dismissal keeps the close control keyboard-operable even if
+  // script teardown is delayed.
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.setAttribute("popovertarget", toast.id);
+  closeBtn.setAttribute("popovertargetaction", "hide");
+  closeBtn.addEventListener("click", () => hideToast(toast));
+
+  toast.addEventListener("toggle", (event) => {
+    if (event.newState === "closed") setTimeout(() => removeToast(toast), 220);
+  });
+  toast.addEventListener("pointerenter", () => clearTimeout(toast._timer));
+  toast.addEventListener("pointerleave", () => startToastTimer(toast));
+  toast.addEventListener("focusin", () => clearTimeout(toast._timer));
+  toast.addEventListener("focusout", () => startToastTimer(toast));
+
+  toastContainer.append(toast);
+  activeToasts.push(toast);
+
+  if ("popover" in HTMLElement.prototype) {
+    try {
+      toast.showPopover();
+    } catch (error) {
+      console.warn("Could not show toast popover:", error);
+    }
+  }
+
+  layoutToasts();
+  requestAnimationFrame(layoutToasts);
+  startToastTimer(toast);
+}
+
+/* ========================================
+   DIALOG HELPERS — native <dialog>
+   ======================================== */
+const promptCancelBtn = $("#promptCancelBtn");
+
+function openDialog(dialog) {
+  if (!dialog || dialog.open) return;
+  try {
+    dialog.showModal();
+  } catch (error) {
+    console.error("Could not open dialog:", error);
+  }
+}
+
+function closeDialog(dialog) {
+  if (dialog?.open) dialog.close();
+}
+
+function confirmAction({
+  title = "Are you sure?",
+  message = "",
+  confirmLabel = "Confirm",
+  tone = "danger"
+} = {}) {
+  if (!confirmDialog) return Promise.resolve(false);
+  if (confirmDialog.open) return Promise.resolve(false);
+
+  confirmTitle.textContent = title;
+  confirmMessage.textContent = message;
+  confirmConfirmBtn.textContent = confirmLabel;
+  confirmConfirmBtn.className = `btn ${tone === "danger" ? "btn-danger" : "btn-primary"}`;
+  confirmDialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    confirmDialog.addEventListener("close", () => {
+      const confirmed = confirmDialog.returnValue === "confirm";
+      confirmDialog.returnValue = "";
+      resolve(confirmed);
+    }, { once: true });
+    openDialog(confirmDialog);
+  });
+}
+
+function promptForEmail({ title = "Edit email", value = "" } = {}) {
+  if (!promptDialog || !promptInput) return Promise.resolve(null);
+  if (promptDialog.open) return Promise.resolve(null);
+
+  promptTitle.textContent = title;
+  promptInput.value = value;
+  promptDialog.returnValue = "";
+
+  return new Promise((resolve) => {
+    promptDialog.addEventListener("close", () => {
+      const saved = promptDialog.returnValue === "save";
+      const result = saved ? promptInput.value.trim() : null;
+      promptDialog.returnValue = "";
+      resolve(result);
+    }, { once: true });
+    openDialog(promptDialog);
+    requestAnimationFrame(() => {
+      promptInput.focus();
+      promptInput.select();
+    });
+  });
+}
+
+if (promptCancelBtn) {
+  promptCancelBtn.addEventListener("click", () => closeDialog(promptDialog));
+}
+
+/* closedby="any" is progressive enhancement; add light-dismiss where the
+   attribute is not implemented (currently Safari). Press + release must both
+   land outside the dialog so a text-selection drag does not dismiss it. */
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  const outside = (event, dialog) => {
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (event) => {
+      pressedOutside = outside(event, dialog);
+    });
+    dialog.addEventListener("pointerup", (event) => {
+      if (pressedOutside && outside(event, dialog)) dialog.close();
+    });
+  }
+}
+
+/* ========================================
+   VIEW SWITCHING — hidden attribute + view transitions
+   ======================================== */
+const VIEWS = [dashboardView, manageView, teachersView, scoreboardView, logView, archiveView, studentView];
+
+function activateView(view, { focus = true } = {}) {
+  const update = () => {
+    for (const candidate of VIEWS) candidate.hidden = candidate !== view;
+    accessDenied.hidden = true;
+  };
+
+  if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const transition = document.startViewTransition(update);
+    transition.finished
+      .catch(() => {})
+      .finally(() => {
+        if (focus) appMain.focus();
+      });
+  } else {
+    update();
+    if (focus) appMain.focus();
+  }
+}
+
 
 /* ========================================
    AUTH STATE MANAGEMENT
@@ -389,29 +643,26 @@ onAuthStateChanged(auth, async (user) => {
       showToast("Couldn't load data services. Check your connection and reload.", "error");
       return;
     }
-    // Check the student role first (the majority of users) so they pay one
-    // read; teachers pay one read for the empty student lookup plus one for
-    // the allowedUsers doc. Previously every login paid 2–3 reads.
-    const student = await findStudentByEmail(user.email);
+    // Run student and staff role lookups in parallel to save a round-trip.
+    const [student, isTeacher] = await Promise.all([
+      findStudentByEmail(user.email),
+      checkIfAllowed(user.email)
+    ]);
     if (student) {
       currentStudent = student;
       showStudentView();
       setupStudentListener();
+    } else if (isTeacher) {
+      await fetchAdminConfig();
+      showDashboardView();
+      // The admin list just loaded — refresh the Uniform tab immediately so
+      // admins can use it right away instead of waiting for the 30s tick.
+      applyUniformTabAvailability();
+      // Homeroom teachers get Uniform + their class preselected in-window.
+      applyHomeroomDefaults();
+      setupRealTimeListener();
     } else {
-      const isTeacher = await checkIfAllowed(user.email);
-      if (isTeacher) {
-        await fetchAdminConfig();
-        showDashboardView();
-        // The admin list just loaded — refresh the Uniform tab immediately so
-        // admins can use it right away instead of waiting for the 30s tick.
-        applyUniformTabAvailability();
-        // Homeroom teachers get Uniform + their class preselected in-window.
-        applyHomeroomDefaults();
-        setupRealTimeListener();
-      } else {
-        await fetchAdminConfig();
-        showAccessDenied();
-      }
+      showAccessDenied();
     }
   } else {
     currentUser = null;
@@ -495,27 +746,16 @@ if (copyUidBtn) {
    STUDENT VIEW
    ======================================== */
 function showStudentView() {
-  loginScreen.style.display = "none";
-  dashboardScreen.style.display = "flex";
-  dashboardView.style.display = "none";
-  manageView.style.display = "none";
-  teachersView.style.display = "none";
-  logView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
-  accessDenied.style.display = "none";
-  studentView.style.display = "block";
-  userAvatar.src = currentUser?.photoURL || "";
-  userAvatar.style.display = currentUser?.photoURL ? "block" : "none";
-  userEmail.textContent = currentUser?.email || "";
+  loginScreen.hidden = true;
+  dashboardScreen.hidden = false;
+  setUserChrome();
 
-  // Students only see their own points — hide all management buttons
-  manageToggleBtn.style.display = "none";
-  teachersToggleBtn.style.display = "none";
-  logToggleBtn.style.display = "none";
-  scoreboardToggleBtn.style.display = "none";
-  archiveToggleBtn.style.display = "none";
+  // Students only see their own points — hide all management buttons.
+  for (const btn of [manageToggleBtn, teachersToggleBtn, logToggleBtn, scoreboardToggleBtn, archiveToggleBtn]) {
+    btn.hidden = true;
+  }
 
+  activateView(studentView, { focus: false });
   renderStudentView();
 }
 
@@ -525,7 +765,7 @@ function renderStudentView() {
 
   studentProfileHonor.textContent = s.merits || 0;
   studentProfileUniform.textContent = s.uniformPoints || 0;
-  studentProfileEmpty.style.display = "none";
+  studentProfileEmpty.hidden = true;
 }
 
 function setupStudentListener() {
@@ -545,7 +785,9 @@ function setupStudentListener() {
         renderStudentView();
       } else {
         currentStudent = null;
-        studentProfileEmpty.style.display = "";
+        studentProfileHonor.textContent = "0";
+        studentProfileUniform.textContent = "0";
+        studentProfileEmpty.hidden = false;
       }
     },
     (error) => {
@@ -598,70 +840,58 @@ async function findStudentByEmail(email) {
 /* ========================================
    UI STATE HELPERS
    ======================================== */
+function setUserChrome() {
+  userAvatar.src = currentUser?.photoURL || "";
+  userAvatar.hidden = !currentUser?.photoURL;
+  userEmail.textContent = currentUser?.email || "";
+}
+
 function showLogin() {
-  loginScreen.style.display = "flex";
-  dashboardScreen.style.display = "none";
+  loginScreen.hidden = false;
+  dashboardScreen.hidden = true;
   googleSignInBtn.disabled = false;
   resetGoogleBtn();
 }
 
 function showDashboardView() {
-  loginScreen.style.display = "none";
-  dashboardScreen.style.display = "flex";
-  dashboardView.style.display = "block";
-  manageView.style.display = "none";
-  teachersView.style.display = "none";
-  logView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
-  accessDenied.style.display = "none";
-  userAvatar.src = currentUser?.photoURL || "";
-  userAvatar.style.display = currentUser?.photoURL ? "block" : "none";
-  userEmail.textContent = currentUser?.email || "";
+  loginScreen.hidden = true;
+  dashboardScreen.hidden = false;
+  setUserChrome();
 
-  // Restore management buttons in header (admin only for Students/Teachers/Log)
-  manageToggleBtn.style.display = isAdmin() ? "" : "none";
-  teachersToggleBtn.style.display = isAdmin() ? "" : "none";
-  logToggleBtn.style.display = isAdmin() ? "" : "none";
-  archiveToggleBtn.style.display = isAdmin() ? "" : "none";
-  scoreboardToggleBtn.style.display = "";
-  studentView.style.display = "none";
+  // Management buttons are admin-only; the scoreboard is available to staff.
+  manageToggleBtn.hidden = !isAdmin();
+  teachersToggleBtn.hidden = !isAdmin();
+  logToggleBtn.hidden = !isAdmin();
+  archiveToggleBtn.hidden = !isAdmin();
+  scoreboardToggleBtn.hidden = false;
 
+  activateView(dashboardView, { focus: false });
   showLoading();
 }
 
 function showLoading() {
-  loadingState.style.display = "flex";
-  emptyState.style.display = "none";
-  errorState.style.display = "none";
-  studentGrid.style.display = "none";
+  loadingState.hidden = false;
+  emptyState.hidden = true;
+  errorState.hidden = true;
+  studentGrid.hidden = true;
 }
 
 function showAccessDenied() {
-  loginScreen.style.display = "none";
-  dashboardScreen.style.display = "flex";
-  dashboardView.style.display = "none";
-  manageView.style.display = "none";
-  teachersView.style.display = "none";
-  logView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
-  studentView.style.display = "none";
-  loadingState.style.display = "none";
-  emptyState.style.display = "none";
-  errorState.style.display = "none";
-  studentGrid.style.display = "none";
-  accessDenied.style.display = "flex";
-  userAvatar.src = currentUser?.photoURL || "";
-  userAvatar.style.display = currentUser?.photoURL ? "block" : "none";
-  userEmail.textContent = currentUser?.email || "";
+  loginScreen.hidden = true;
+  dashboardScreen.hidden = false;
+  setUserChrome();
 
-  // Hide management buttons in header — unauthorized users must not see them
-  manageToggleBtn.style.display = "none";
-  teachersToggleBtn.style.display = "none";
-  logToggleBtn.style.display = "none";
-  scoreboardToggleBtn.style.display = "none";
-  archiveToggleBtn.style.display = "none";
+  for (const view of VIEWS) view.hidden = true;
+  loadingState.hidden = true;
+  emptyState.hidden = true;
+  errorState.hidden = true;
+  studentGrid.hidden = true;
+  accessDenied.hidden = false;
+
+  // Hide management buttons in header — unauthorized users must not see them.
+  for (const btn of [manageToggleBtn, teachersToggleBtn, logToggleBtn, scoreboardToggleBtn, archiveToggleBtn]) {
+    btn.hidden = true;
+  }
 
   const uidDisplay = document.getElementById("userUidDisplay");
   if (uidDisplay && currentUser) {
@@ -670,11 +900,11 @@ function showAccessDenied() {
 }
 
 function showError(msg) {
-  loadingState.style.display = "none";
-  emptyState.style.display = "none";
-  errorState.style.display = "flex";
+  loadingState.hidden = true;
+  emptyState.hidden = true;
+  errorState.hidden = false;
   errorMessage.textContent = msg;
-  studentGrid.style.display = "none";
+  studentGrid.hidden = true;
 }
 
 retryBtn.addEventListener("click", () => {
@@ -687,45 +917,33 @@ retryBtn.addEventListener("click", () => {
    ======================================== */
 manageToggleBtn.addEventListener("click", () => {
   if (!isAdmin()) { showToast("Only the admin can manage students.", "error"); return; }
-  dashboardView.style.display = "none";
-  teachersView.style.display = "none";
-  logView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
   if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
-  manageView.style.display = "block";
+  activateView(manageView);
   renderManageStudentList();
 });
 
 backToDashboardBtn.addEventListener("click", () => {
-  manageView.style.display = "none";
-  dashboardView.style.display = "block";
+  activateView(dashboardView);
 });
 
 /* ========================================
    SCOREBOARD VIEW TOGGLING
    ======================================== */
 scoreboardToggleBtn.addEventListener("click", () => {
-  dashboardView.style.display = "none";
-  manageView.style.display = "none";
-  teachersView.style.display = "none";
-  logView.style.display = "none";
-  archiveView.style.display = "none";
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
   if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
-  scoreboardView.style.display = "block";
+  activateView(scoreboardView);
   renderScoreboard();
 });
 
 backFromScoreboardBtn.addEventListener("click", () => {
-  scoreboardView.style.display = "none";
-  dashboardView.style.display = "block";
+  activateView(dashboardView);
 });
 
-/* Scoreboard tabs — Honors / Uniform */
+/* Scoreboard tabs — Behavour / Uniform */
 document.querySelectorAll(".scoreboard-tab").forEach((tab) => {
   tab.addEventListener("click", () => {
     scoreboardType = tab.dataset.scoreboardType === "uniform" ? "uniform" : "honor";
@@ -738,21 +956,15 @@ document.querySelectorAll(".scoreboard-tab").forEach((tab) => {
    ======================================== */
 logToggleBtn.addEventListener("click", () => {
   if (!isAdmin()) { showToast("Only the admin can view logs.", "error"); return; }
-  dashboardView.style.display = "none";
-  manageView.style.display = "none";
-  teachersView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
-  logView.style.display = "block";
+  activateView(logView);
   populateLogStudentFilter();
   setupLogListener();
 });
 
 backFromLogBtn.addEventListener("click", () => {
-  logView.style.display = "none";
-  dashboardView.style.display = "block";
+  activateView(dashboardView);
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
 });
 
@@ -761,26 +973,52 @@ backFromLogBtn.addEventListener("click", () => {
    ======================================== */
 teachersToggleBtn.addEventListener("click", () => {
   if (!isAdmin()) { showToast("Only the admin can manage teachers.", "error"); return; }
-  dashboardView.style.display = "none";
-  manageView.style.display = "none";
-  logView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
   if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
-  teachersView.style.display = "block";
+  activateView(teachersView);
   setupTeachersListener();
 });
 
 backFromTeachersBtn.addEventListener("click", () => {
-  teachersView.style.display = "none";
-  dashboardView.style.display = "block";
+  activateView(dashboardView);
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
 });
 
 /* ========================================
    REAL-TIME STUDENT LISTENER
    ======================================== */
+function currentGridKey() {
+  return [pointType, sortBy, selectedHouse || "", selectedClass || "",
+    isAdmin() ? 1 : 0, canGive10Points() ? 1 : 0].join("|");
+}
+
+// Fast path for point-only snapshots: if every change is a modification,
+// the sort is by name, and no changed student was renamed, re-housed or
+// re-classed, only the visible count spans need patching — this skips
+// rebuilding the whole grid DOM (and its focus/scroll side effects)
+// on every award. Any doubt -> false -> full render.
+function tryUpdateCountsInPlace(changes, prev) {
+  if (!changes.length || sortBy !== "name" || studentGrid.hidden) return false;
+  if (currentGridKey() !== gridRenderKey) return false;
+  const field = pointType === "uniform" ? "uniformPoints" : "merits";
+  const prevById = new Map(prev.map((s) => [s.id, s]));
+  const updates = [];
+  for (const change of changes) {
+    if (change.type !== "modified") return false;
+    const old = prevById.get(change.doc.id);
+    if (!old) return false;
+    const next = change.doc.data() || {};
+    if (next.name !== old.name || next.house !== old.house
+      || next.className !== old.className) return false;
+    updates.push([change.doc.id, num(next[field])]);
+  }
+  for (const [id, points] of updates) {
+    const el = document.getElementById(`${pointType}-${id}`);
+    if (el) el.textContent = points;
+  }
+  return true;
+}
+
 function setupRealTimeListener() {
   if (unsubscribeStudents) unsubscribeStudents();
 
@@ -792,9 +1030,21 @@ function setupRealTimeListener() {
     (snapshot) => {
       const students = [];
       snapshot.forEach((d) => students.push({ id: d.id, ...d.data() }));
+      const prevStudents = allStudents;
       allStudents = students;
       populateClassFilter();
       populateLogStudentFilter();
+
+      // Point-only updates patch the on-screen counts in place.
+      if (students.length > 0
+        && tryUpdateCountsInPlace(snapshot.docChanges(), prevStudents)) {
+        loadingState.hidden = true;
+        emptyState.hidden = true;
+        errorState.hidden = true;
+        studentGrid.hidden = false;
+        if (!manageView.hidden) renderManageStudentList();
+        return;
+      }
 
       if (students.length === 0) {
         showEmptyState();
@@ -802,13 +1052,13 @@ function setupRealTimeListener() {
       }
 
       renderStudents(students);
-      loadingState.style.display = "none";
-      emptyState.style.display = "none";
-      errorState.style.display = "none";
-      studentGrid.style.display = "grid";
+      loadingState.hidden = true;
+      emptyState.hidden = true;
+      errorState.hidden = true;
+      studentGrid.hidden = false;
 
       // Also refresh management list if visible
-      if (manageView.style.display === "block") {
+      if (!manageView.hidden) {
         renderManageStudentList();
       }
     },
@@ -820,10 +1070,10 @@ function setupRealTimeListener() {
 }
 
 function showEmptyState() {
-  loadingState.style.display = "none";
-  emptyState.style.display = "flex";
-  errorState.style.display = "none";
-  studentGrid.style.display = "none";
+  loadingState.hidden = true;
+  emptyState.hidden = false;
+  errorState.hidden = true;
+  studentGrid.hidden = true;
 }
 
 /* ========================================
@@ -857,45 +1107,80 @@ function renderStudents(students) {
     const parts = [];
     if (selectedHouse) parts.push(`${HOUSE_EMOJIS[selectedHouse]} <strong>${selectedHouse}</strong>`);
     if (selectedClass) parts.push(`Class <strong>${escapeHtml(selectedClass)}</strong>`);
-    filterIndicator.style.display = "flex";
+    filterIndicator.hidden = false;
     filterLabel.innerHTML = `${parts.join(" · ")} — ${count} student${count !== 1 ? "s" : ""}`;
   } else {
-    filterIndicator.style.display = "none";
+    filterIndicator.hidden = true;
   }
 
   if (filtered.length === 0) {
-    studentGrid.innerHTML = `<div class="empty-state" style="display:flex;padding:40px 20px;">
-      <p style="font-size:0.9rem;color:var(--color-text-tertiary);">No students match the current filters.</p>
-    </div>`;
+    const empty = document.createElement("li");
+    empty.className = "student-grid-empty";
+    empty.textContent = "No students match the current filters.";
+    studentGrid.replaceChildren(empty);
+    studentGrid.hidden = false;
     return;
   }
 
-  const pointLabel = pointType === "uniform" ? "uniform" : "behaviour";
+  const pointLabel = pointType === "uniform" ? "uniform point" : "behaviour point";
+  const showMinus = isAdmin();
+  const showTen = canGive10Points();
+  const type = pointType;
 
-  studentGrid.innerHTML = filtered
-    .map((student) => {
-      const key = student.house.toLowerCase();
-      const initials = student.name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
-      return `
-        <div class="student-card student-card-${key}" id="student-${student.id}">
-          <div class="student-avatar student-avatar-${key}">${initials}</div>
-          <div class="student-info student-info-clickable" data-history-student-id="${student.id}" title="View ${escapeAttr(student.name)}'s point history">
-            <div class="student-name">${escapeHtml(student.name)}</div>
-            <span class="student-house-badge house-badge-${key}">${student.house}</span>
-            ${student.className ? `<span class="student-class-badge">${escapeHtml(student.className)}</span>` : ''}
-          </div>
-          <div class="student-points">
-            <div class="point-controls">
-              ${isAdmin() ? `<button class="merit-btn merit-btn-minus" data-type="${pointType}" data-student-id="${student.id}" data-student-name="${escapeAttr(student.name)}" data-house="${student.house}" title="Remove ${pointLabel} point from ${escapeAttr(student.name)}">−</button>` : ''}
-              <span class="merit-count" id="${pointType}-${student.id}">${pointType === "uniform" ? (student.uniformPoints || 0) : (student.merits || 0)}</span>
-              <button class="merit-btn merit-btn-plus" data-type="${pointType}" data-student-id="${student.id}" data-student-name="${escapeAttr(student.name)}" data-house="${student.house}" title="Give ${pointLabel} point to ${escapeAttr(student.name)}">+</button>
-              ${canGive10Points() ? `<button class="merit-btn merit-btn-plus10" data-type="${pointType}" data-student-id="${student.id}" data-student-name="${escapeAttr(student.name)}" data-house="${student.house}" title="Give 10 ${pointLabel} points (admin / house leader only)">+10</button>` : ''}
-            </div>
-          </div>
-        </div>`;
-    })
-    .join("");
+  // One HTML string for the whole grid: the browser's HTML parser is roughly
+  // twice as fast as building the same DOM node-by-node, and this runs on
+  // every Firestore snapshot. Every value is escaped before it goes in.
+  const parts = [];
 
+  for (const student of filtered) {
+    const key = houseKey(student.house);
+    const displayName = student.name || "Student";
+    const initials = displayName
+      .split(" ")
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 2) || "?";
+    const id = escapeAttr(student.id);
+    const name = escapeHtml(displayName);
+    const nameAttr = escapeAttr(displayName);
+    const house = escapeHtml(student.house || "");
+    const houseAttr = escapeAttr(student.house || "");
+    const points = num(type === "uniform" ? student.uniformPoints : student.merits);
+
+    parts.push(
+      `<li class="student-card student-card-${key}" id="student-${id}">` +
+        `<div class="student-avatar student-avatar-${key}" aria-hidden="true">${escapeHtml(initials)}</div>` +
+        `<button type="button" class="student-info student-info-clickable" data-history-student-id="${id}"` +
+          ` title="View ${nameAttr}'s point history" aria-label="View ${nameAttr}'s point history">` +
+          `<span class="student-name">${name}</span>` +
+          `<span class="student-house-badge house-badge-${key}">${house}</span>` +
+          (student.className ? `<span class="student-class-badge">${escapeHtml(student.className)}</span>` : "") +
+        `</button>` +
+        `<div class="student-points"><div class="point-controls">` +
+          (showMinus
+            ? `<button type="button" class="merit-btn merit-btn-minus" data-type="${type}" data-student-id="${id}"` +
+              ` data-student-name="${nameAttr}" data-house="${houseAttr}"` +
+              ` title="Remove one ${pointLabel} from ${nameAttr}" aria-label="Remove one ${pointLabel} from ${nameAttr}">−</button>`
+            : "") +
+          `<span class="merit-count" id="${type}-${id}">${points}</span>` +
+          `<button type="button" class="merit-btn merit-btn-plus" data-type="${type}" data-student-id="${id}"` +
+            ` data-student-name="${nameAttr}" data-house="${houseAttr}"` +
+            ` title="Give one ${pointLabel} to ${nameAttr}" aria-label="Give one ${pointLabel} to ${nameAttr}">+</button>` +
+          (showTen
+            ? `<button type="button" class="merit-btn merit-btn-plus10" data-type="${type}" data-student-id="${id}"` +
+              ` data-student-name="${nameAttr}" data-house="${houseAttr}"` +
+              ` title="Give 10 ${pointLabel}s to ${nameAttr} (admin / house leader only)"` +
+              ` aria-label="Give 10 ${pointLabel}s to ${nameAttr}">+10</button>`
+            : "") +
+        `</div></div>` +
+      `</li>`
+    );
+  }
+
+  studentGrid.innerHTML = parts.join("");
+  gridRenderKey = currentGridKey();
 }
 
 // One delegated listener set for the whole grid. The cards are rebuilt with
@@ -962,7 +1247,7 @@ function applyUniformTabAvailability() {
   if (!available && !isAdmin() && pointType === "uniform") {
     pointType = "honor";
     document.querySelectorAll(".grid-tab").forEach((t) => {
-      t.classList.toggle("active", t.dataset.pointType === "honor");
+      t.setAttribute("aria-pressed", String(t.dataset.pointType === "honor"));
     });
     renderStudents(allStudents);
   }
@@ -975,7 +1260,7 @@ function applyHomeroomDefaults() {
   if (!currentUserHomeroom || !isUniformWindow()) return;
   pointType = "uniform";
   document.querySelectorAll(".grid-tab").forEach((t) => {
-    t.classList.toggle("active", t.dataset.pointType === "uniform");
+    t.setAttribute("aria-pressed", String(t.dataset.pointType === "uniform"));
   });
   selectedClass = currentUserHomeroom;
   // The <select> may not have options yet (the roster arrives with the first
@@ -987,11 +1272,10 @@ function applyHomeroomDefaults() {
 }
 
 // Re-check at page load and regularly so the button flips at 07:00 / 07:30
-// without needing a refresh.
-document.addEventListener("DOMContentLoaded", () => {
-  applyUniformTabAvailability();
-  setInterval(applyUniformTabAvailability, 30 * 1000); // every 30s
-});
+// without needing a refresh. This module runs after the document is parsed,
+// so no DOMContentLoaded wait is needed.
+applyUniformTabAvailability();
+setInterval(applyUniformTabAvailability, 30 * 1000); // every 30s
 
 document.querySelectorAll(".grid-tab").forEach((tab) => {
   tab.addEventListener("click", () => {
@@ -1001,7 +1285,7 @@ document.querySelectorAll(".grid-tab").forEach((tab) => {
     }
     pointType = tab.dataset.pointType === "uniform" ? "uniform" : "honor";
     document.querySelectorAll(".grid-tab").forEach((t) => {
-      t.classList.toggle("active", t.dataset.pointType === pointType);
+      t.setAttribute("aria-pressed", String(t.dataset.pointType === pointType));
     });
     renderStudents(allStudents);
   });
@@ -1018,6 +1302,19 @@ function escapeHtml(text) {
 
 function escapeAttr(text) {
   return escapeHtml(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+// Class-name-safe house key: anything outside the known houses maps to
+// "", so a hostile house value cannot break out of class attributes.
+function houseKey(value) {
+  const key = String(value || "").toLowerCase();
+  return HOUSES.some((h) => h.toLowerCase() === key) ? key : "";
+}
+
+// Numeric guard for values interpolated into innerHTML.
+function num(value) {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
 }
 
 /* ========================================
@@ -1101,7 +1398,7 @@ function renderScoreboard() {
 
   // Highlight the active tab
   document.querySelectorAll(".scoreboard-tab").forEach((t) => {
-    t.classList.toggle("active", t.dataset.scoreboardType === scoreboardType);
+    t.setAttribute("aria-pressed", String(t.dataset.scoreboardType === scoreboardType));
   });
 
   if (students.length === 0) {
@@ -1116,13 +1413,18 @@ function renderScoreboard() {
     return;
   }
 
-  // Compute totals per house
+  // Compute totals per house in a single pass over the roster.
   const houseData = {};
+  for (const house of HOUSES) houseData[house] = { total: 0, count: 0, avg: 0 };
+  for (const st of students) {
+    const bucket = houseData[st.house];
+    if (!bucket) continue;
+    bucket.total += num(st[field]);
+    bucket.count += 1;
+  }
   for (const house of HOUSES) {
-    const members = students.filter((s) => s.house === house);
-    const total = members.reduce((s, st) => s + (st[field] || 0), 0);
-    const avg = members.length > 0 ? Math.round(total / members.length) : 0;
-    houseData[house] = { total, count: members.length, avg };
+    const d = houseData[house];
+    d.avg = d.count > 0 ? Math.round(d.total / d.count) : 0;
   }
 
   // Sort by merits descending
@@ -1200,9 +1502,12 @@ async function handlePointClick(btn) {
 
   // +10 is a bulk award — always confirm so accidental taps can't fire it.
   if (isPlus10) {
-    const ok = confirm(
-      `Give 10 ${pluralLabel} to ${studentName} (${house || "no house"})?\n\nType: ${type === "uniform" ? "Uniform" : "Behaviour Point"}\nThis will be recorded in the activity log.`
-    );
+    const ok = await confirmAction({
+      title: `Give 10 ${pluralLabel}?`,
+      message: `${studentName} (${house || "no house"}) will receive 10 ${pluralLabel} of type ${type === "uniform" ? "Uniform" : "Behaviour Point"}. This will be recorded in the activity log.`,
+      confirmLabel: "Give 10 points",
+      tone: "primary"
+    });
     if (!ok) return;
   }
 
@@ -1355,7 +1660,7 @@ function setupTeachersListener() {
           </select>
         </td>
         <td style="width:60px;">
-          <button class="btn-icon delete-teacher-btn" data-teacher-email="${escapeAttr(t.id)}" title="Remove ${escapeAttr(t.email)}">
+          <button class="btn-icon delete-teacher-btn" data-teacher-email="${escapeAttr(t.id)}" title="Remove ${escapeAttr(t.email)}" aria-label="Remove ${escapeAttr(t.email)}">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
             </svg>
@@ -1380,7 +1685,12 @@ teacherTableBody.addEventListener("click", async (e) => {
     showToast("You cannot remove yourself!", "error");
     return;
   }
-  if (confirm(`Remove ${email} from authorized teachers?`)) {
+  const ok = await confirmAction({
+    title: "Remove teacher?",
+    message: `${email} will no longer be able to sign in to this app.`,
+    confirmLabel: "Remove teacher"
+  });
+  if (ok) {
     try {
       await deleteDoc(doc(db, "allowedUsers", email));
       showToast(`Removed ${email}.`, "info");
@@ -1419,16 +1729,22 @@ teacherTableBody.addEventListener("change", async (e) => {
    ======================================== */
 document.getElementById("homeLink")?.addEventListener("click", (e) => {
   e.preventDefault();
-  manageView.style.display = "none";
-  teachersView.style.display = "none";
-  logView.style.display = "none";
-  scoreboardView.style.display = "none";
-  archiveView.style.display = "none";
-  dashboardView.style.display = "block";
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
   if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
+  activateView(dashboardView);
 });
+
+// Firestore writeBatch is capped at 500 operations; chunk bulk writes
+// safely below that limit so large rosters never fail.
+async function commitInBatches(items, addOp, chunkSize = 450) {
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const batch = writeBatch(db);
+    const chunk = items.slice(i, i + chunkSize);
+    for (const item of chunk) addOp(batch, item);
+    await batch.commit();
+  }
+}
 
 /* ========================================
    RESET ALL MERITS (admin only)
@@ -1437,19 +1753,24 @@ document.getElementById("resetMeritsBtn")?.addEventListener("click", async () =>
   if (!isAdmin()) return;
   const count = allStudents.length;
   if (count === 0) { showToast("No students to reset.", "error"); return; }
-  if (!confirm(`Reset ALL behaviour and uniform points for ${count} student${count !== 1 ? "s" : ""} to 0? This cannot be undone.`)) return;
 
   const btn = document.getElementById("resetMeritsBtn");
+  const originalHtml = btn.innerHTML;
+
+  const ok = await confirmAction({
+    title: "Reset all points?",
+    message: `Reset ALL behaviour and uniform points for ${count} student${count !== 1 ? "s" : ""} to 0? This cannot be undone.`,
+    confirmLabel: "Reset all points"
+  });
+  if (!ok) return;
+
   btn.disabled = true;
   btn.textContent = `Resetting ${count}...`;
 
   try {
-    const batch = writeBatch(db);
-    for (const student of allStudents) {
-      const ref = doc(db, "students", student.id);
-      batch.update(ref, { merits: 0, uniformPoints: 0 });
-    }
-    await batch.commit();
+    await commitInBatches(allStudents, (batch, student) => {
+      batch.update(doc(db, "students", student.id), { merits: 0, uniformPoints: 0 });
+    });
     showToast(`Reset points for all ${count} students! ✅`, "success");
   } catch (error) {
     console.error("Error resetting merits:", error);
@@ -1457,13 +1778,14 @@ document.getElementById("resetMeritsBtn")?.addEventListener("click", async () =>
   }
 
   btn.disabled = false;
-  btn.textContent = "Reset All Merits";
+  btn.innerHTML = originalHtml;
 });
 
 /* ========================================
    TEACHERS — ADD TEACHER
    ======================================== */
-addTeacherBtn.addEventListener("click", async () => {
+addTeacherForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   if (!isAdmin()) { showToast("Only the admin can add teachers.", "error"); return; }
   const email = teacherEmailInput.value.trim().toLowerCase();
   const role = teacherRoleSelect.value || "";
@@ -1493,19 +1815,39 @@ addTeacherBtn.addEventListener("click", async () => {
 /* ========================================
    ACTIVITY LOG — REAL-TIME LISTENER
    ======================================== */
+function mergeLogPages() {
+  const seen = new Set();
+  const merged = [];
+  for (const entry of logLiveEntries) {
+    seen.add(entry.id);
+    merged.push(entry);
+  }
+  for (const entry of logOlderEntries) {
+    if (!seen.has(entry.id)) merged.push(entry);
+  }
+  return merged;
+}
+
 function setupLogListener() {
   if (unsubscribeLog) unsubscribeLog();
+  logLiveEntries = [];
+  logOlderEntries = [];
+  logLastLiveDoc = null;
+  logLastLoadedDoc = null;
 
   const logRef = collection(db, "meritLog");
-  const q = query(logRef, orderBy("timestamp", "desc"), limit(logLimit));
+  const q = query(logRef, orderBy("timestamp", "desc"), limit(LOG_PAGE_SIZE));
 
   unsubscribeLog = onSnapshot(
     q,
     (snapshot) => {
-      allLogEntries = [];
-      snapshot.forEach((d) => allLogEntries.push({ id: d.id, ...d.data() }));
-      // If we filled the whole page, older entries may still exist.
-      logHasMore = snapshot.size >= logLimit;
+      logLiveEntries = [];
+      snapshot.forEach((d) => logLiveEntries.push({ id: d.id, ...d.data() }));
+      logLastLiveDoc = snapshot.docs[snapshot.docs.length - 1] || null;
+      if (logOlderEntries.length === 0) {
+        logHasMore = snapshot.size >= LOG_PAGE_SIZE;
+      }
+      allLogEntries = mergeLogPages();
       populateLogTeacherFilter(allLogEntries);
       renderLogList(allLogEntries);
     },
@@ -1516,19 +1858,38 @@ function setupLogListener() {
   );
 }
 
-function loadMoreLogs() {
-  logLimit = Math.min(logLimit + 300, 2000);
+async function loadMoreLogs() {
+  const cursor = logLastLoadedDoc || logLastLiveDoc;
+  if (!cursor) return;
   if (logLoadMoreBtn) {
     logLoadMoreBtn.disabled = true;
     logLoadMoreBtn.textContent = "Loading…";
   }
-  setupLogListener();
-  setTimeout(() => {
+  try {
+    const q = query(
+      collection(db, "meritLog"),
+      orderBy("timestamp", "desc"),
+      startAfter(cursor),
+      limit(LOG_MORE_SIZE)
+    );
+    const snap = await getDocs(q);
+    snap.forEach((d) => logOlderEntries.push({ id: d.id, ...d.data() }));
+    if (snap.docs.length > 0) {
+      logLastLoadedDoc = snap.docs[snap.docs.length - 1];
+    }
+    logHasMore = snap.size >= LOG_MORE_SIZE;
+    allLogEntries = mergeLogPages();
+    populateLogTeacherFilter(allLogEntries);
+    renderLogList(allLogEntries);
+  } catch (error) {
+    console.error("Error loading older logs:", error);
+    showToast("Failed to load older activity.", "error");
+  } finally {
     if (logLoadMoreBtn) {
       logLoadMoreBtn.disabled = false;
       logLoadMoreBtn.textContent = "Load more";
     }
-  }, 1500);
+  }
 }
 
 if (logLoadMoreBtn) {
@@ -1648,7 +2009,7 @@ if (logDateFilter) {
   logDateFilter.addEventListener("change", () => {
     logDateFilterValue = logDateFilter.value || "all";
     if (logDateInput) {
-      logDateInput.style.display = logDateFilterValue === "custom" ? "" : "none";
+      logDateInput.hidden = logDateFilterValue !== "custom";
       if (logDateFilterValue !== "custom") {
         logDateInput.value = "";
         logDateCustomValue = "";
@@ -1731,13 +2092,13 @@ function renderLogList(entries) {
   // Footer: "Showing X" + Load more when older entries may exist beyond the limit.
   if (logLoadMoreWrap) {
     const showFooter = entries.length > 0 && (logHasMore || filtered.length !== entries.length);
-    logLoadMoreWrap.style.display = showFooter ? "flex" : "none";
+    logLoadMoreWrap.hidden = !showFooter;
     if (logShowingStatus) {
       logShowingStatus.textContent = logHasMore
         ? `Showing latest ${entries.length} (older entries available)`
         : `Showing ${filtered.length} of ${entries.length}`;
     }
-    if (logLoadMoreBtn) logLoadMoreBtn.style.display = logHasMore ? "" : "none";
+    if (logLoadMoreBtn) logLoadMoreBtn.hidden = !logHasMore;
   }
 
   if (filtered.length === 0) {
@@ -1796,7 +2157,7 @@ function renderLogList(entries) {
     html += `
       <tr title="${escapeAttr(detailTitle)}">
         <td>${escapeHtml(e.studentName || "—")}</td>
-        <td>${e.house ? `<span class="house-dot house-dot-${e.house.toLowerCase()}"></span>${escapeHtml(e.house)}` : "—"}</td>
+        <td>${e.house ? `<span class="house-dot house-dot-${houseKey(e.house)}"></span>${escapeHtml(e.house)}` : "—"}</td>
         <td>${e.studentClass ? escapeHtml(e.studentClass) : `<span style="color:var(--color-text-tertiary);">—</span>`}</td>
         <td style="white-space:nowrap;">${changeBadge}</td>
         <td>${typeLabel}</td>
@@ -1819,7 +2180,7 @@ function openStudentHistory(studentId) {
   const student = allStudents.find((s) => s.id === studentId);
   if (!student) { showToast("Student not found.", "error"); return; }
 
-  const key = (student.house || "").toLowerCase();
+  const key = houseKey(student.house);
   const initials = (student.name || "?").split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
   historyStudentAvatar.textContent = initials;
   historyStudentAvatar.className = `student-avatar student-avatar-${key}`;
@@ -1829,13 +2190,14 @@ function openStudentHistory(studentId) {
   historySummary.innerHTML = "";
   historyTeacherBreakdown.innerHTML = "";
   historyTableBody.innerHTML = `<tr><td colspan="4" class="student-table-empty">Loading history…</td></tr>`;
-  studentHistoryModal.style.display = "flex";
-  document.body.style.overflow = "hidden";
+  openDialog(studentHistoryModal);
 
   if (unsubscribeHistory) { unsubscribeHistory(); unsubscribeHistory = null; }
   try {
     const q = query(collection(db, "meritLog"), where("studentId", "==", studentId), limit(500));
-    unsubscribeHistory = onSnapshot(q, (snap) => {
+    // One-shot read: the modal is a snapshot view; a live listener here
+    // kept re-downloading and re-rendering behind the dialog.
+    getDocs(q).then((snap) => {
       const entries = [];
       snap.forEach((d) => entries.push({ id: d.id, ...d.data() }));
       // Decorate-sort-undecorate: parsing each Timestamp once beats parsing it
@@ -1843,8 +2205,8 @@ function openStudentHistory(studentId) {
       const decorated = entries.map((e) => ({ e, t: logEntryDate(e)?.getTime() ?? -1 }));
       decorated.sort((a, b) => b.t - a.t);
       renderHistoryEntries(decorated.map((x) => x.e));
-    }, (error) => {
-      console.error("History listener error:", error);
+    }).catch((error) => {
+      console.error("History error:", error);
       historyTableBody.innerHTML = `<tr><td colspan="4" class="student-table-empty">Failed to load history.</td></tr>`;
     });
   } catch (error) {
@@ -1914,26 +2276,20 @@ function renderHistoryEntries(entries) {
 }
 
 function closeStudentHistory() {
-  if (studentHistoryModal) studentHistoryModal.style.display = "none";
-  document.body.style.overflow = "";
-  if (unsubscribeHistory) { unsubscribeHistory(); unsubscribeHistory = null; }
+  closeDialog(studentHistoryModal);
 }
 
 if (historyCloseBtn) {
   historyCloseBtn.addEventListener("click", closeStudentHistory);
 }
+
+// Clean up the live history listener whenever the dialog closes — by button,
+// Escape, or light dismiss.
 if (studentHistoryModal) {
-  studentHistoryModal.addEventListener("click", (e) => {
-    if (e.target === studentHistoryModal) closeStudentHistory();
+  studentHistoryModal.addEventListener("close", () => {
+    if (unsubscribeHistory) { unsubscribeHistory(); unsubscribeHistory = null; }
   });
 }
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  if (studentHistoryModal && studentHistoryModal.style.display === "flex") closeStudentHistory();
-  if (archiveDetailModal && archiveDetailModal.style.display === "flex") closeArchiveDetail();
-  if (topStudentsModal && topStudentsModal.style.display === "flex") closeTopStudents();
-  if (topTeachersModal && topTeachersModal.style.display === "flex") closeTopTeachers();
-});
 
 /* ========================================
    TOP RANKINGS — log view buttons
@@ -1948,16 +2304,16 @@ document.addEventListener("keydown", (e) => {
 const TOP_MEDALS = ["🥇", "🥈", "🥉", "4.", "5."];
 
 function topStudentRow(s, field, i) {
-  const key = (s.house || "").toLowerCase();
+  const key = houseKey(s.house);
   const initials = (s.name || "?").split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
   return `
     <div class="top-row">
       <span class="top-rank">${TOP_MEDALS[i] || `${i + 1}.`}</span>
-      <span class="student-avatar student-avatar-${key}" style="width:30px;height:30px;font-size:0.7rem;">${initials}</span>
+      <span class="student-avatar student-avatar-${key}" style="width:30px;height:30px;font-size:0.7rem;">${escapeHtml(initials)}</span>
       <span class="top-name">${escapeHtml(s.name || "—")}
         <span class="top-sub">${escapeHtml(s.house || "")}${s.className ? ` · ${escapeHtml(s.className)}` : ""}</span>
       </span>
-      <span class="log-change ${i === 0 ? "log-change-plus" : ""}">${s[field] || 0}</span>
+      <span class="log-change ${i === 0 ? "log-change-plus" : ""}">${num(s[field])}</span>
     </div>`;
 }
 
@@ -1965,16 +2321,15 @@ function openTopStudents() {
   if (!allStudents.length) { showToast("No students to rank yet.", "error"); return; }
   topStudentScope = "week";
   studentWeekOffset = 0; // always start on last school week
-  topStudentsModal.style.display = "flex";
-  document.body.style.overflow = "hidden";
+  openDialog(topStudentsModal);
   renderTopStudents();
 }
 
 async function renderTopStudents() {
   const isWeek = topStudentScope === "week";
-  topStudentsWeekScopeBtn.classList.toggle("active", isWeek);
-  topStudentsAllScopeBtn.classList.toggle("active", !isWeek);
-  topStudentsWeekNav.style.display = isWeek ? "flex" : "none";
+  topStudentsWeekScopeBtn.setAttribute("aria-pressed", String(isWeek));
+  topStudentsAllScopeBtn.setAttribute("aria-pressed", String(!isWeek));
+  topStudentsWeekNav.hidden = !isWeek;
 
   if (!isWeek) {
     topStudentsSubtitle.textContent = "Highest behaviour and uniform points (all time)";
@@ -1996,6 +2351,7 @@ async function renderTopStudents() {
       collection(db, "meritLog"),
       where("timestamp", ">=", Timestamp.fromDate(start)),
       where("timestamp", "<=", Timestamp.fromDate(end)),
+      orderBy("timestamp", "desc"),
       limit(1000)
     );
     const snap = await getDocs(q);
@@ -2037,8 +2393,7 @@ async function renderTopStudents() {
 }
 
 function closeTopStudents() {
-  if (topStudentsModal) topStudentsModal.style.display = "none";
-  document.body.style.overflow = "";
+  closeDialog(topStudentsModal);
 }
 
 // Monday 00:00 (local) of the school week for the given offset:
@@ -2062,21 +2417,19 @@ function formatWeekLabel(start, end) {
 async function openTopTeachers() {
   topTeacherScope = "week";
   teacherWeekOffset = 0; // always start on last school week
-  topTeachersModal.style.display = "flex";
-  document.body.style.overflow = "hidden";
+  openDialog(topTeachersModal);
   await renderTopTeachers();
 }
 
 function closeTopTeachers() {
-  if (topTeachersModal) topTeachersModal.style.display = "none";
-  document.body.style.overflow = "";
+  closeDialog(topTeachersModal);
 }
 
 async function renderTopTeachers() {
   const isWeek = topTeacherScope === "week";
-  if (topTeachersWeekScopeBtn) topTeachersWeekScopeBtn.classList.toggle("active", isWeek);
-  if (topTeachersAllScopeBtn) topTeachersAllScopeBtn.classList.toggle("active", !isWeek);
-  if (topTeachersWeekNav) topTeachersWeekNav.style.display = isWeek ? "flex" : "none";
+  if (topTeachersWeekScopeBtn) topTeachersWeekScopeBtn.setAttribute("aria-pressed", String(isWeek));
+  if (topTeachersAllScopeBtn) topTeachersAllScopeBtn.setAttribute("aria-pressed", String(!isWeek));
+  if (topTeachersWeekNav) topTeachersWeekNav.hidden = !isWeek;
 
   const showLoading = () => {
     topTeachersBehaviorList.innerHTML = `<div class="student-table-empty">Loading…</div>`;
@@ -2093,7 +2446,7 @@ async function renderTopTeachers() {
     showLoading();
     try {
       // No filters — capped at the latest 2000 awards to bound read cost.
-      const snap = await getDocs(query(collection(db, "meritLog"), limit(2000)));
+      const snap = await getDocs(query(collection(db, "meritLog"), orderBy("timestamp", "desc"), limit(2000)));
       aggregateAndRenderTeachers(snap, snap.size >= 2000 ? " · latest 2000 awards" : "");
     } catch (error) {
       console.error("Error loading top teachers:", error);
@@ -2112,6 +2465,7 @@ async function renderTopTeachers() {
       collection(db, "meritLog"),
       where("timestamp", ">=", Timestamp.fromDate(start)),
       where("timestamp", "<=", Timestamp.fromDate(end)),
+      orderBy("timestamp", "desc"),
       limit(1000)
     );
     const snap = await getDocs(q);
@@ -2132,7 +2486,7 @@ function topTeacherRow(t, field, i) {
     <div class="top-row">
       <span class="top-rank">${TOP_MEDALS[i] || `${i + 1}.`}</span>
       <span class="top-name">${escapeHtml(t.email)}</span>
-      <span class="log-change ${i === 0 ? "log-change-plus" : ""}">+${t[field] || 0}</span>
+      <span class="log-change ${i === 0 ? "log-change-plus" : ""}">+${num(t[field])}</span>
     </div>`;
 }
 
@@ -2197,16 +2551,6 @@ if (topStudentsNextBtn) {
     }
   });
 }
-if (topStudentsModal) {
-  topStudentsModal.addEventListener("click", (e) => {
-    if (e.target === topStudentsModal) closeTopStudents();
-  });
-}
-if (topTeachersModal) {
-  topTeachersModal.addEventListener("click", (e) => {
-    if (e.target === topTeachersModal) closeTopTeachers();
-  });
-}
 if (topTeachersPrevBtn) {
   topTeachersPrevBtn.addEventListener("click", () => {
     teacherWeekOffset -= 1;
@@ -2237,7 +2581,8 @@ if (topTeachersAllScopeBtn) {
 /* ========================================
    TEACHERS — BULK ADD
    ======================================== */
-addTeachersBulkBtn.addEventListener("click", async () => {
+addTeachersBulkForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   if (!isAdmin()) { showToast("Only the admin can add teachers.", "error"); return; }
   const raw = teacherBulkInput.value;
 
@@ -2254,13 +2599,11 @@ addTeachersBulkBtn.addEventListener("click", async () => {
   addTeachersBulkBtn.textContent = `Adding ${emails.length}...`;
 
   try {
-    const batch = writeBatch(db);
-    for (const email of emails) {
+    await commitInBatches(emails, (batch, email) => {
       const ref = doc(db, "allowedUsers", email);
       // merge: re-adding an existing teacher keeps their homeroom class.
       batch.set(ref, bulkRole ? { email, role: bulkRole } : { email }, { merge: true });
-    }
-    await batch.commit();
+    });
     showToast(`Added ${emails.length} teacher${emails.length > 1 ? "s" : ""}! ✅`, "success");
     teacherBulkInput.value = "";
   } catch (error) {
@@ -2275,7 +2618,8 @@ addTeachersBulkBtn.addEventListener("click", async () => {
 /* ========================================
    MANAGE — ADD SINGLE STUDENT
    ======================================== */
-addStudentSingleBtn.addEventListener("click", async () => {
+addStudentForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   if (!isAdmin()) { showToast("Only the admin can add students.", "error"); return; }
   const name = studentNameInput.value.trim();
   const house = studentHouseSelect.value;
@@ -2320,8 +2664,8 @@ addStudentSingleBtn.addEventListener("click", async () => {
    MANAGE — EXCEL / CSV IMPORT
    ======================================== */
 
-// Click upload area to trigger file input
-uploadArea.addEventListener("click", () => fileInput.click());
+// The upload area is a <label for="fileInput">, so clicking it opens the
+// picker natively — no scripted click handler needed.
 
 // Prevent the browser's default drop action (downloading/opening the file)
 // ANYWHERE in the window, and route the dropped file into the import parser.
@@ -2360,6 +2704,8 @@ function loadXLSX() {
     xlsxReady = new Promise((resolve, reject) => {
       const s = document.createElement("script");
       s.src = "https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js";
+      s.integrity = "sha384-zwOBGpdZWPOepBnZlh67Xui65W2k5o1Ky6Rj42AE3EMC9fpZRDYBjTpc7t0bQ7Ag";
+      s.crossOrigin = "anonymous";
       s.onload = () => resolve(window.XLSX);
       s.onerror = () => {
         xlsxReady = null; // allow a retry
@@ -2441,7 +2787,7 @@ async function handleFile(file) {
       .map((s, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(s.name)}</td><td>${escapeHtml(s.house)}</td><td>${s.className ? escapeHtml(s.className) : "—"}</td><td>${s.email ? escapeHtml(s.email) : "—"}</td></tr>`)
       .join("");
     previewCount.textContent = `${parsedImportData.length} student${parsedImportData.length > 1 ? "s" : ""}`;
-    uploadPreview.classList.add("visible");
+    uploadPreview.hidden = false;
 
     if (errors.length > 0) {
       showToast(`${parsedImportData.length} valid rows. ${errors.length} skipped (check console).`, "info");
@@ -2463,8 +2809,7 @@ importBtn.addEventListener("click", async () => {
   importBtn.textContent = `Importing ${parsedImportData.length}...`;
 
   try {
-    const batch = writeBatch(db);
-    for (const student of parsedImportData) {
+    await commitInBatches(parsedImportData, (batch, student) => {
       const ref = doc(collection(db, "students"));
       batch.set(ref, {
         name: student.name,
@@ -2475,11 +2820,10 @@ importBtn.addEventListener("click", async () => {
         uniformPoints: 0,
         createdAt: serverTimestamp()
       });
-    }
-    await batch.commit();
+    });
 
     showToast(`Imported ${parsedImportData.length} students successfully! ✅`, "success");
-    uploadPreview.classList.remove("visible");
+    uploadPreview.hidden = true;
     parsedImportData = [];
   } catch (error) {
     console.error("Error importing students:", error);
@@ -2492,7 +2836,7 @@ importBtn.addEventListener("click", async () => {
 
 /* Cancel preview */
 cancelPreviewBtn.addEventListener("click", () => {
-  uploadPreview.classList.remove("visible");
+  uploadPreview.hidden = true;
   parsedImportData = [];
 });
 
@@ -2536,11 +2880,11 @@ function renderManageStudentList() {
       (s) => `
       <tr>
         <td>
-          <span class="house-dot house-dot-${s.house.toLowerCase()}"></span>
+          <span class="house-dot house-dot-${houseKey(s.house)}"></span>
           ${escapeHtml(s.name)}
         </td>
         <td>
-          <select class="form-select house-select" data-student-id="${s.id}" data-student-name="${escapeAttr(s.name)}" title="Change house for ${escapeAttr(s.name)}">
+          <select class="form-select house-select" data-student-id="${escapeAttr(s.id)}" data-student-name="${escapeAttr(s.name)}" title="Change house for ${escapeAttr(s.name)}">
             ${Object.keys(HOUSE_EMOJIS)
               .map(
                 (h) =>
@@ -2550,18 +2894,18 @@ function renderManageStudentList() {
           </select>
         </td>
         <td>${escapeHtml(s.className || "—")}</td>
-        <td>${s.merits || 0}</td>
-        <td>${s.uniformPoints || 0}</td>
+        <td>${num(s.merits)}</td>
+        <td>${num(s.uniformPoints)}</td>
         <td>
           <span class="student-email-cell">${escapeHtml(s.email || "—")}</span>
-          <button class="btn-icon edit-email-btn" data-student-id="${s.id}" data-student-name="${escapeAttr(s.name)}" data-email="${escapeAttr(s.email || "")}" title="Set email for ${escapeAttr(s.name)}">
+          <button class="btn-icon edit-email-btn" data-student-id="${escapeAttr(s.id)}" data-student-name="${escapeAttr(s.name)}" data-email="${escapeAttr(s.email || "")}" title="Set email for ${escapeAttr(s.name)}" aria-label="Set email for ${escapeAttr(s.name)}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
             </svg>
           </button>
         </td>
         <td>
-          <button class="btn-icon delete-btn" data-student-id="${s.id}" data-student-name="${escapeAttr(s.name)}" title="Delete ${escapeAttr(s.name)}">
+          <button class="btn-icon delete-btn" data-student-id="${escapeAttr(s.id)}" data-student-name="${escapeAttr(s.name)}" title="Delete ${escapeAttr(s.name)}" aria-label="Delete ${escapeAttr(s.name)}">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
             </svg>
@@ -2605,16 +2949,19 @@ manageStudentBody.addEventListener("click", async (e) => {
     const id = editBtn.dataset.studentId;
     const name = editBtn.dataset.studentName;
     const current = editBtn.dataset.email || "";
-    const email = prompt(`Email for ${name}:`, current);
-    if (email === null) return;
-    const trimmed = email.trim().toLowerCase();
-    if (trimmed && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) {
+    const result = await promptForEmail({
+      title: `Email for ${name}`,
+      value: current
+    });
+    if (result === null) return;
+    const email = result.toLowerCase();
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
       showToast("Please enter a valid email address.", "error");
       return;
     }
     try {
-      await updateDoc(doc(db, "students", id), { email: trimmed });
-      showToast(trimmed ? `Email set for ${name}. ✅` : `Email cleared for ${name}.`, "success");
+      await updateDoc(doc(db, "students", id), { email });
+      showToast(email ? `Email set for ${name}. ✅` : `Email cleared for ${name}.`, "success");
     } catch (error) {
       console.error("Error setting email:", error);
       showToast("Failed to set email. Please try again.", "error");
@@ -2627,7 +2974,12 @@ manageStudentBody.addEventListener("click", async (e) => {
     if (!isAdmin()) { showToast("Only the admin can delete students.", "error"); return; }
     const id = deleteBtn.dataset.studentId;
     const name = deleteBtn.dataset.studentName;
-    if (confirm(`Delete ${name}? This cannot be undone.`)) {
+    const ok = await confirmAction({
+      title: "Delete student?",
+      message: `${name} and their point totals will be removed. This cannot be undone.`,
+      confirmLabel: "Delete student"
+    });
+    if (ok) {
       try {
         await deleteDoc(doc(db, "students", id));
         showToast(`Deleted ${name}.`, "info");
@@ -2664,7 +3016,18 @@ function setupArchiveListener() {
     q,
     (snapshot) => {
       allArchives = [];
-      snapshot.forEach((d) => allArchives.push({ id: d.id, ...d.data() }));
+      snapshot.forEach((d) => {
+        const { students, teachers, ...meta } = d.data() || {};
+        // Keep only metadata/counts here: carrying the full roster
+        // arrays would re-download every archive on each snapshot.
+        // Detail/download fetch the full doc via fetchArchive().
+        allArchives.push({
+          id: d.id, ...meta,
+          studentCount: meta.studentCount ?? (Array.isArray(students) ? students.length : 0),
+          teacherCount: meta.teacherCount ?? (Array.isArray(teachers) ? teachers.length : 0)
+        });
+      });
+      archiveFullCache.clear();
       renderArchiveList();
     },
     (error) => {
@@ -2696,7 +3059,7 @@ function renderArchiveList() {
         <td class="archive-row-actions">
           <button class="btn btn-small btn-outline archive-view-btn" data-archive-id="${escapeAttr(a.id)}">View</button>
           <button class="btn btn-small btn-outline archive-download-btn" data-archive-id="${escapeAttr(a.id)}">⬇️ Excel</button>
-          <button class="btn-icon archive-delete-btn" data-archive-id="${escapeAttr(a.id)}" title="Delete archive">🗑</button>
+          <button class="btn-icon archive-delete-btn" data-archive-id="${escapeAttr(a.id)}" title="Delete archive" aria-label="Delete archive from ${escapeAttr(formatFullTime(a.createdAt))}">🗑</button>
         </td>
       </tr>`)
     .join("");
@@ -2784,6 +3147,12 @@ async function archiveNow() {
   if (payload) await downloadArchive(payload);
 }
 
+// Neutralize formula-injection prefixes when exporting user strings to Excel.
+function safeExcelCell(value) {
+  const str = value == null ? "" : String(value);
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+}
+
 // Build a two-sheet workbook: every snapshot field, full list (no 500 cap).
 async function downloadArchive(archive) {
   if (!archive) return;
@@ -2802,10 +3171,10 @@ async function downloadArchive(archive) {
   const studentRows = [
     ["Name", "House", "Class", "Email", "Behaviour Points", "Uniform Points"],
     ...students.map((s) => [
-      s.name || "",
-      s.house || "",
-      s.className || "",
-      s.email || "",
+      safeExcelCell(s.name || ""),
+      safeExcelCell(s.house || ""),
+      safeExcelCell(s.className || ""),
+      safeExcelCell(s.email || ""),
       typeof s.merits === "number" ? s.merits : 0,
       typeof s.uniformPoints === "number" ? s.uniformPoints : 0
     ])
@@ -2815,7 +3184,11 @@ async function downloadArchive(archive) {
 
   const teacherRows = [
     ["Email", "Role", "Homeroom"],
-    ...teachers.map((t) => [t.email || "", roleLabel(t.role), t.homeroom || ""])
+    ...teachers.map((t) => [
+      safeExcelCell(t.email || ""),
+      safeExcelCell(roleLabel(t.role)),
+      safeExcelCell(t.homeroom || "")
+    ])
   ];
   const wsTeachers = XLSX.utils.aoa_to_sheet(teacherRows);
   wsTeachers["!cols"] = [{ wch: 30 }, { wch: 14 }, { wch: 12 }];
@@ -2844,9 +3217,22 @@ async function downloadArchive(archive) {
 // Detail modal — preview an archive (capped) and remember it for re-download.
 const ARCHIVE_PREVIEW_LIMIT = 500;
 
-function openArchiveDetail(id) {
+// Full archive doc (with roster arrays), fetched once and cached for
+// the session. Returns null when the doc is gone or unreadable.
+async function fetchArchive(id) {
+  const cached = archiveFullCache.get(id);
+  if (cached) return cached;
+  const snap = await getDoc(doc(db, "archives", id));
+  if (!snap.exists()) return null;
+  const full = { id: snap.id, ...snap.data() };
+  archiveFullCache.set(id, full);
+  return full;
+}
+
+async function openArchiveDetail(id) {
   if (!isAdmin()) { showToast("Only the admin can view archives.", "error"); return; }
-  const archive = allArchives.find((a) => a.id === id);
+  let archive = null;
+  try { archive = await fetchArchive(id); } catch { archive = null; }
   if (!archive) { showToast("Archive not found.", "error"); return; }
 
   const students = Array.isArray(archive.students) ? archive.students : [];
@@ -2893,24 +3279,35 @@ function openArchiveDetail(id) {
     : "";
 
   openArchiveId = id;
-  archiveDetailModal.style.display = "flex";
-  document.body.style.overflow = "hidden";
+  openDialog(archiveDetailModal);
 }
 
 function closeArchiveDetail() {
-  if (archiveDetailModal) archiveDetailModal.style.display = "none";
-  document.body.style.overflow = "";
-  openArchiveId = null;
+  closeDialog(archiveDetailModal);
+}
+
+// Reset the remembered archive whenever the dialog closes (button, Escape,
+// or light dismiss).
+if (archiveDetailModal) {
+  archiveDetailModal.addEventListener("close", () => {
+    openArchiveId = null;
+  });
 }
 
 async function deleteArchive(id) {
   if (!isAdmin()) { showToast("Only the admin can delete archives.", "error"); return; }
   const archive = allArchives.find((a) => a.id === id);
   const when = archive ? formatFullTime(archive.createdAt) : "this archive";
-  if (!confirm(`Delete the archive from ${when}? This cannot be undone.`)) return;
+  const ok = await confirmAction({
+    title: "Delete archive?",
+    message: `The archive from ${when} will be permanently removed. This cannot be undone.`,
+    confirmLabel: "Delete archive"
+  });
+  if (!ok) return;
 
   try {
     await deleteDoc(doc(db, "archives", id));
+    archiveFullCache.delete(id);
     showToast("Archive deleted.", "info");
   } catch (error) {
     console.error("Error deleting archive:", error);
@@ -2922,24 +3319,18 @@ async function deleteArchive(id) {
 if (archiveToggleBtn) {
   archiveToggleBtn.addEventListener("click", () => {
     if (!isAdmin()) { showToast("Only the admin can view archives.", "error"); return; }
-    dashboardView.style.display = "none";
-    manageView.style.display = "none";
-    teachersView.style.display = "none";
-    logView.style.display = "none";
-    scoreboardView.style.display = "none";
     // Leaving these views stops their listeners, exactly like the other
     // view-toggle handlers do.
     if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
     if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
-    archiveView.style.display = "block";
+    activateView(archiveView);
     setupArchiveListener();
   });
 }
 
 if (backFromArchiveBtn) {
   backFromArchiveBtn.addEventListener("click", () => {
-    archiveView.style.display = "none";
-    dashboardView.style.display = "block";
+    activateView(dashboardView);
     if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   });
 }
@@ -2956,7 +3347,8 @@ if (archiveTableBody) {
     const downloadBtn = e.target.closest(".archive-download-btn");
     if (downloadBtn) {
       if (!isAdmin()) { showToast("Only the admin can download archives.", "error"); return; }
-      const archive = allArchives.find((a) => a.id === downloadBtn.dataset.archiveId);
+      let archive = null;
+      try { archive = await fetchArchive(downloadBtn.dataset.archiveId); } catch { archive = null; }
       if (!archive) { showToast("Archive not found.", "error"); return; }
       await downloadArchive(archive);
       return;
@@ -2974,15 +3366,12 @@ if (archiveDetailDownloadBtn) {
   archiveDetailDownloadBtn.addEventListener("click", async () => {
     if (!isAdmin()) { showToast("Only the admin can download archives.", "error"); return; }
     if (!openArchiveId) return;
-    const archive = allArchives.find((a) => a.id === openArchiveId);
+    let archive = null;
+    try { archive = await fetchArchive(openArchiveId); } catch { archive = null; }
     if (!archive) { showToast("Archive not found.", "error"); return; }
     await downloadArchive(archive);
   });
 }
 
-// Match the other modals: clicking the overlay backdrop closes the dialog.
-if (archiveDetailModal) {
-  archiveDetailModal.addEventListener("click", (e) => {
-    if (e.target === archiveDetailModal) closeArchiveDetail();
-  });
-}
+// Native dialogs already handle Escape and backdrop light-dismiss via
+// closedby="any" (plus the fallback above).

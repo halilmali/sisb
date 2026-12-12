@@ -5,7 +5,10 @@ service cloud.firestore {
     /* ============ Helper functions ============ */
 
     function isSignedIn() {
-      return request.auth != null;
+      // Google sign-in always issues verified-email tokens; requiring
+      // the flag blocks accounts whose email ownership was never proven.
+      return request.auth != null
+        && request.auth.token.email_verified == true;
     }
 
     // Admin list is optional — a missing config/admin doc just means "no admin".
@@ -34,13 +37,20 @@ service cloud.firestore {
       return 'role' in docData && docData.role is string ? docData.role : "";
     }
 
-    // A non-admin point award may only ever touch the merits / uniformPoints /
-    // uniformDay fields — no renaming, house/class edits, email swaps, or field
-    // deletions. uniformDay is the once-a-day uniform marker (see below).
-    function isOnlyPointChanged() {
+    // A non-admin merit award may only touch `merits`, and a uniform award
+    // may only touch `uniformPoints` and `uniformDay` — no renaming, house/class
+    // edits, email swaps, field deletions, or tampering with `uniformDay` on
+    // merit-only awards.
+    function isOnlyMeritChanged() {
       return request.resource.data.diff(resource.data)
         .affectedKeys()
-        .hasOnly(["merits", "uniformPoints", "uniformDay"]);
+        .hasOnly(["merits"]);
+    }
+
+    function isOnlyUniformChanged() {
+      return request.resource.data.diff(resource.data)
+        .affectedKeys()
+        .hasOnly(["uniformPoints", "uniformDay"]);
     }
 
     // Defensive numeric read: students created before the uniform-points
@@ -121,18 +131,14 @@ service cloud.firestore {
 
     // Regular teachers may award a single point (+1) on one of the two axes.
     function isTeacherAward() {
-      return isOnlyPointChanged() && (
-        (awardDelta("merits") == 1 && awardDelta("uniformPoints") == 0)
-        || (awardDelta("uniformPoints") == 1 && awardDelta("merits") == 0)
-      );
+      return (isOnlyMeritChanged() && awardDelta("merits") == 1)
+          || (isOnlyUniformChanged() && awardDelta("uniformPoints") == 1);
     }
 
     // House leaders (LH) may award between 1 and 10 points on one axis.
     function isLHUpTo10Award() {
-      return isOnlyPointChanged() && (
-        (awardDelta("merits") >= 1 && awardDelta("merits") <= 10 && awardDelta("uniformPoints") == 0)
-        || (awardDelta("uniformPoints") >= 1 && awardDelta("uniformPoints") <= 10 && awardDelta("merits") == 0)
-      );
+      return (isOnlyMeritChanged() && awardDelta("merits") >= 1 && awardDelta("merits") <= 10)
+          || (isOnlyUniformChanged() && awardDelta("uniformPoints") >= 1 && awardDelta("uniformPoints") <= 10);
     }
 
     // The administering user must be granted the award being applied — and
@@ -168,11 +174,20 @@ service cloud.firestore {
           || isUniformAwardWindow();
     }
 
+    function isValidTeacherLogMeta() {
+      return 'teacherEmail' in request.resource.data
+          && request.resource.data.teacherEmail == request.auth.token.email
+          && 'type' in request.resource.data
+          && request.resource.data.type in ["honor", "uniform"]
+          && 'timestamp' in request.resource.data
+          && request.resource.data.timestamp == request.time;
+    }
+
     function isLogAuthorized() {
       return isUniformLogAllowed() && (
             isAdmin()
-         || (isAllowedUser() && role() == "LH" && isLHLog())
-         || (isAllowedUser() && isTeacherLog())
+         || (isAllowedUser() && isValidTeacherLogMeta() && role() == "LH" && isLHLog())
+         || (isAllowedUser() && isValidTeacherLogMeta() && isTeacherLog())
       );
     }
 
@@ -180,7 +195,11 @@ service cloud.firestore {
 
     // Admin list
     match /config/admin {
-      allow read: if isSignedIn();
+      // Only admins/teachers may read the list (it is a roster of admin
+      // emails). Signed-in strangers get a harmless permission-denied
+      // that the app already handles. isAdmin()/isAllowedUser() use
+      // internal get()s, which are not gated by this read rule.
+      allow read: if isAdmin() || isAllowedUser();
       allow write: if isAdmin();
     }
 
@@ -193,7 +212,12 @@ service cloud.firestore {
     // Students — everyone signed in may view; only admins create/delete;
     // point awards are granted by admin, teacher (+1), or house leader (up to 10).
     match /students/{studentId} {
-      allow read: if isSignedIn();
+      // Staff read the full roster (needed for in-person awarding).
+      // A student account may only read its OWN doc (email match); the
+      // app stores student emails lowercased, as in the id lookups.
+      allow read: if isSignedIn() && (isAdmin() || isAllowedUser()
+        || ('email' in resource.data
+            && resource.data.email == request.auth.token.email));
       allow create: if isAdmin();
       allow delete: if isAdmin();
       allow update: if isAwardAuthorized();
@@ -201,7 +225,10 @@ service cloud.firestore {
 
     // Point log — the awarding user logs their own entry; only admins edit/delete.
     match /meritLog/{logId} {
-      allow read: if isSignedIn();
+      // Staff need the log for history/rankings; students and other
+      // signed-in accounts get nothing (the student view shows points
+      // from the students collection instead).
+      allow read: if isAdmin() || isAllowedUser();
       allow create: if isLogAuthorized();
       allow update, delete: if isAdmin();
     }
@@ -214,6 +241,11 @@ service cloud.firestore {
     // delete stale snapshots to reclaim space.
     match /archives/{archiveId} {
       allow read, create, update, delete: if isAdmin();
+    }
+
+    // Default deny for anything not matched above.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
