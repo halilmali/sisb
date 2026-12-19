@@ -805,6 +805,8 @@
     border-radius: var(--radius-sm);
     background: var(--color-surface);
     box-shadow: var(--shadow-sm);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 48px;
     transition:
       border-color var(--transition),
       box-shadow var(--transition),

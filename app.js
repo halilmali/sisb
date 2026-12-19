@@ -3,14 +3,18 @@
    Firebase v9+ Modular SDK
    ======================================== */
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
   onAuthStateChanged
-} from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+
+// Activate the async-loaded Google Font stylesheet (replaces inline onload forbidden by CSP).
+const fontCss = document.getElementById("fontCss");
+if (fontCss) fontCss.media = "all";
 
 /* ========================================
    CONFIGURATION
@@ -42,17 +46,17 @@ const auth = getAuth(app);
 let db;
 let getFirestore, initializeFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc,
   updateDoc, deleteDoc, increment, runTransaction, query, where, onSnapshot, orderBy,
-  limit, startAfter, serverTimestamp, writeBatch, Timestamp,
+  limit, serverTimestamp, writeBatch, Timestamp,
   persistentLocalCache, persistentMultipleTabManager;
 
 let firestoreReady = null;
 function loadFirestore() {
   if (firestoreReady) return firestoreReady;
-  firestoreReady = import("https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js")
+  firestoreReady = import("https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js")
     .then((fs) => {
       ({ getFirestore, initializeFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc,
          updateDoc, deleteDoc, increment, runTransaction, query, where, onSnapshot, orderBy,
-         limit, startAfter, serverTimestamp, writeBatch, Timestamp,
+         limit, serverTimestamp, writeBatch, Timestamp,
          persistentLocalCache, persistentMultipleTabManager } = fs);
       try {
         // Persistent IndexedDB cache: reads satisfied from the local cache are
@@ -73,18 +77,6 @@ function loadFirestore() {
   return firestoreReady;
 }
 const provider = new GoogleAuthProvider();
-provider.setCustomParameters({ prompt: "select_account" });
-
-// Activate the async font stylesheet once loaded. The CSP forbids the
-// old inline onload handler, so the swap happens here instead.
-const fontCss = document.getElementById("fontCss");
-if (fontCss) {
-  const enableFont = () => { fontCss.media = "all"; };
-  let fontReady = false;
-  try { fontReady = Boolean(fontCss.sheet); } catch { fontReady = false; }
-  if (fontReady) enableFont();
-  else fontCss.addEventListener("load", enableFont);
-}
 
 /* ========================================
    HOUSES
@@ -163,6 +155,7 @@ function roleLabel(role) {
 // answer who / what / for whom / when without extra reads.
 function buildLogEntry({ studentId, studentName, house, type, change }) {
   const student = allStudents.find((s) => s.id === studentId);
+  const email = (currentUser?.email || "").toLowerCase();
   const entry = {
     studentId,
     studentName,
@@ -170,11 +163,11 @@ function buildLogEntry({ studentId, studentName, house, type, change }) {
     studentClass: student?.className || "",
     type,
     change,
-    teacherEmail: currentUser?.email || "", // credited teacher (the signed-in user)
+    teacherEmail: email, // credited teacher (the signed-in user)
     timestamp: serverTimestamp()
   };
   if (isAdmin()) {
-    entry.awardedBy = currentUser?.email || "";
+    entry.awardedBy = email;
     entry.awardedByRole = "admin";
   }
   return entry;
@@ -365,6 +358,8 @@ let unsubscribeStudent = null;
 let unsubscribeTeachers = null;
 let unsubscribeLog = null;
 let allStudents = [];
+let gridRendered = false;
+let topTeachersAllCache = null;
 let parsedImportData = [];
 let selectedHouse = null;
 let selectedClass = null;
@@ -376,24 +371,15 @@ let logTeacherFilterValue = "";
 let logTypeFilterValue = "";
 let logDateFilterValue = "all";
 let logDateCustomValue = "";
-const LOG_PAGE_SIZE = 200;
-const LOG_MORE_SIZE = 300;
-let logLiveEntries = [];
-let logOlderEntries = [];
-let logLastLiveDoc = null;
-let logLastLoadedDoc = null;
+let logLimit = 200;
 let logHasMore = false;
 let logStudentFilterValue = "";
-let unsubscribeHistory = null;
 let teacherWeekOffset = 0; // 0 = last school week (Mon–Fri), 1 = current week, -1 = week before…
 let topStudentScope = "week"; // "week" | "all"
 let studentWeekOffset = 0;
 let topTeacherScope = "week"; // "week" | "all"
 let allArchives = [];
-let unsubscribeArchives = null;
 let openArchiveId = null; // archive currently shown in the detail modal
-let gridRenderKey = ""; // filter/sort state the grid was last rendered with
-const archiveFullCache = new Map(); // full archive docs, fetched on demand
 
 /* Student history modal refs (DOM elements defined above). */
 
@@ -644,7 +630,7 @@ onAuthStateChanged(auth, async (user) => {
       showToast("Couldn't load data services. Check your connection and reload.", "error");
       return;
     }
-    // Run student and staff role lookups in parallel to save a round-trip.
+    // Run student and staff checks concurrently to cut login latency.
     const [student, isTeacher] = await Promise.all([
       findStudentByEmail(user.email),
       checkIfAllowed(user.email)
@@ -670,6 +656,8 @@ onAuthStateChanged(auth, async (user) => {
     currentStudent = null;
     currentUserRole = null;
     currentUserHomeroom = null;
+    gridRendered = false;
+    topTeachersAllCache = null;
     showLogin();
     if (unsubscribeStudents) {
       unsubscribeStudents();
@@ -679,12 +667,9 @@ onAuthStateChanged(auth, async (user) => {
       unsubscribeStudent();
       unsubscribeStudent = null;
     }
-    // The archive stream is admin-only. Without this it would outlive the
-    // session and fire a permission-denied toast for the next signed-in user.
-    if (unsubscribeArchives) {
-      unsubscribeArchives();
-      unsubscribeArchives = null;
-    }
+    // Clear the admin-only archive list so the next signed-in user never
+    // sees a previous session's archive metadata.
+    allArchives = [];
   }
 });
 
@@ -920,7 +905,6 @@ manageToggleBtn.addEventListener("click", () => {
   if (!isAdmin()) { showToast("Only the admin can manage students.", "error"); return; }
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
-  if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   activateView(manageView);
   renderManageStudentList();
 });
@@ -935,7 +919,6 @@ backToDashboardBtn.addEventListener("click", () => {
 scoreboardToggleBtn.addEventListener("click", () => {
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
-  if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   activateView(scoreboardView);
   renderScoreboard();
 });
@@ -958,7 +941,6 @@ document.querySelectorAll(".scoreboard-tab").forEach((tab) => {
 logToggleBtn.addEventListener("click", () => {
   if (!isAdmin()) { showToast("Only the admin can view logs.", "error"); return; }
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
-  if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   activateView(logView);
   populateLogStudentFilter();
   setupLogListener();
@@ -975,7 +957,6 @@ backFromLogBtn.addEventListener("click", () => {
 teachersToggleBtn.addEventListener("click", () => {
   if (!isAdmin()) { showToast("Only the admin can manage teachers.", "error"); return; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
-  if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   activateView(teachersView);
   setupTeachersListener();
 });
@@ -988,38 +969,6 @@ backFromTeachersBtn.addEventListener("click", () => {
 /* ========================================
    REAL-TIME STUDENT LISTENER
    ======================================== */
-function currentGridKey() {
-  return [pointType, sortBy, selectedHouse || "", selectedClass || "",
-    isAdmin() ? 1 : 0, canGive10Points() ? 1 : 0].join("|");
-}
-
-// Fast path for point-only snapshots: if every change is a modification,
-// the sort is by name, and no changed student was renamed, re-housed or
-// re-classed, only the visible count spans need patching — this skips
-// rebuilding the whole grid DOM (and its focus/scroll side effects)
-// on every award. Any doubt -> false -> full render.
-function tryUpdateCountsInPlace(changes, prev) {
-  if (!changes.length || sortBy !== "name" || studentGrid.hidden) return false;
-  if (currentGridKey() !== gridRenderKey) return false;
-  const field = pointType === "uniform" ? "uniformPoints" : "merits";
-  const prevById = new Map(prev.map((s) => [s.id, s]));
-  const updates = [];
-  for (const change of changes) {
-    if (change.type !== "modified") return false;
-    const old = prevById.get(change.doc.id);
-    if (!old) return false;
-    const next = change.doc.data() || {};
-    if (next.name !== old.name || next.house !== old.house
-      || next.className !== old.className) return false;
-    updates.push([change.doc.id, num(next[field])]);
-  }
-  for (const [id, points] of updates) {
-    const el = document.getElementById(`${pointType}-${id}`);
-    if (el) el.textContent = points;
-  }
-  return true;
-}
-
 function setupRealTimeListener() {
   if (unsubscribeStudents) unsubscribeStudents();
 
@@ -1029,38 +978,57 @@ function setupRealTimeListener() {
   unsubscribeStudents = onSnapshot(
     q,
     (snapshot) => {
+      const prevById = new Map(allStudents.map((s) => [s.id, s]));
       const students = [];
       snapshot.forEach((d) => students.push({ id: d.id, ...d.data() }));
-      const prevStudents = allStudents;
       allStudents = students;
       populateClassFilter();
       populateLogStudentFilter();
 
-      // Point-only updates patch the on-screen counts in place.
-      if (students.length > 0
-        && tryUpdateCountsInPlace(snapshot.docChanges(), prevStudents)) {
-        loadingState.hidden = true;
-        emptyState.hidden = true;
-        errorState.hidden = true;
-        studentGrid.hidden = false;
-        if (!manageView.hidden) renderManageStudentList();
-        return;
-      }
-
       if (students.length === 0) {
+        gridRendered = false;
         showEmptyState();
         return;
       }
 
-      renderStudents(students);
+      const changes = snapshot.docChanges();
+      const canPatchInPlace =
+        gridRendered &&
+        !studentGrid.hidden &&
+        sortBy === "name" &&
+        changes.length > 0 &&
+        changes.every((c) => {
+          if (c.type !== "modified") return false;
+          const prev = prevById.get(c.doc.id);
+          const next = c.doc.data();
+          return prev &&
+            (prev.name || "") === (next.name || "") &&
+            (prev.house || "") === (next.house || "") &&
+            (prev.className || "") === (next.className || "");
+        });
+
+      if (canPatchInPlace) {
+        const field = pointType === "uniform" ? "uniformPoints" : "merits";
+        for (const c of changes) {
+          const el = document.getElementById(`${pointType}-${c.doc.id}`);
+          if (el) el.textContent = c.doc.data()[field] || 0;
+        }
+      } else {
+        renderStudents(students);
+        gridRendered = true;
+      }
+
       loadingState.hidden = true;
       emptyState.hidden = true;
       errorState.hidden = true;
       studentGrid.hidden = false;
 
-      // Also refresh management list if visible
+      // Also refresh management list / scoreboard if visible
       if (!manageView.hidden) {
         renderManageStudentList();
+      }
+      if (!scoreboardView.hidden) {
+        renderScoreboard();
       }
     },
     (error) => {
@@ -1148,7 +1116,7 @@ function renderStudents(students) {
     const nameAttr = escapeAttr(displayName);
     const house = escapeHtml(student.house || "");
     const houseAttr = escapeAttr(student.house || "");
-    const points = num(type === "uniform" ? student.uniformPoints : student.merits);
+    const points = type === "uniform" ? num(student.uniformPoints) : num(student.merits);
 
     parts.push(
       `<li class="student-card student-card-${key}" id="student-${id}">` +
@@ -1181,7 +1149,6 @@ function renderStudents(students) {
   }
 
   studentGrid.innerHTML = parts.join("");
-  gridRenderKey = currentGridKey();
 }
 
 // One delegated listener set for the whole grid. The cards are rebuilt with
@@ -1305,17 +1272,15 @@ function escapeAttr(text) {
   return escapeHtml(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-// Class-name-safe house key: anything outside the known houses maps to
-// "", so a hostile house value cannot break out of class attributes.
-function houseKey(value) {
-  const key = String(value || "").toLowerCase();
-  return HOUSES.some((h) => h.toLowerCase() === key) ? key : "";
+// Class-name-safe house key: anything outside the known houses maps to "",
+// so a hostile house value cannot break out of class attributes.
+function houseKey(house) {
+  return HOUSES.includes(house) ? house.toLowerCase() : "";
 }
 
 // Numeric guard for values interpolated into innerHTML.
-function num(value) {
-  const n = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(n) ? n : 0;
+function num(val) {
+  return typeof val === "number" && Number.isFinite(val) ? val : 0;
 }
 
 /* ========================================
@@ -1414,18 +1379,13 @@ function renderScoreboard() {
     return;
   }
 
-  // Compute totals per house in a single pass over the roster.
+  // Compute totals per house
   const houseData = {};
-  for (const house of HOUSES) houseData[house] = { total: 0, count: 0, avg: 0 };
-  for (const st of students) {
-    const bucket = houseData[st.house];
-    if (!bucket) continue;
-    bucket.total += num(st[field]);
-    bucket.count += 1;
-  }
   for (const house of HOUSES) {
-    const d = houseData[house];
-    d.avg = d.count > 0 ? Math.round(d.total / d.count) : 0;
+    const members = students.filter((s) => s.house === house);
+    const total = members.reduce((s, st) => s + (st[field] || 0), 0);
+    const avg = members.length > 0 ? Math.round(total / members.length) : 0;
+    houseData[house] = { total, count: members.length, avg };
   }
 
   // Sort by merits descending
@@ -1732,17 +1692,17 @@ document.getElementById("homeLink")?.addEventListener("click", (e) => {
   e.preventDefault();
   if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
   if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
-  if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   activateView(dashboardView);
 });
 
-// Firestore writeBatch is capped at 500 operations; chunk bulk writes
-// safely below that limit so large rosters never fail.
-async function commitInBatches(items, addOp, chunkSize = 450) {
+// Commit Firestore writes in chunks of 450 so large rosters never hit the
+// 500-operation per-batch limit.
+async function commitInBatches(items, applyOp, chunkSize = 450) {
   for (let i = 0; i < items.length; i += chunkSize) {
     const batch = writeBatch(db);
-    const chunk = items.slice(i, i + chunkSize);
-    for (const item of chunk) addOp(batch, item);
+    for (const item of items.slice(i, i + chunkSize)) {
+      applyOp(batch, item);
+    }
     await batch.commit();
   }
 }
@@ -1816,39 +1776,19 @@ addTeacherForm.addEventListener("submit", async (event) => {
 /* ========================================
    ACTIVITY LOG — REAL-TIME LISTENER
    ======================================== */
-function mergeLogPages() {
-  const seen = new Set();
-  const merged = [];
-  for (const entry of logLiveEntries) {
-    seen.add(entry.id);
-    merged.push(entry);
-  }
-  for (const entry of logOlderEntries) {
-    if (!seen.has(entry.id)) merged.push(entry);
-  }
-  return merged;
-}
-
 function setupLogListener() {
   if (unsubscribeLog) unsubscribeLog();
-  logLiveEntries = [];
-  logOlderEntries = [];
-  logLastLiveDoc = null;
-  logLastLoadedDoc = null;
 
   const logRef = collection(db, "meritLog");
-  const q = query(logRef, orderBy("timestamp", "desc"), limit(LOG_PAGE_SIZE));
+  const q = query(logRef, orderBy("timestamp", "desc"), limit(logLimit));
 
   unsubscribeLog = onSnapshot(
     q,
     (snapshot) => {
-      logLiveEntries = [];
-      snapshot.forEach((d) => logLiveEntries.push({ id: d.id, ...d.data() }));
-      logLastLiveDoc = snapshot.docs[snapshot.docs.length - 1] || null;
-      if (logOlderEntries.length === 0) {
-        logHasMore = snapshot.size >= LOG_PAGE_SIZE;
-      }
-      allLogEntries = mergeLogPages();
+      allLogEntries = [];
+      snapshot.forEach((d) => allLogEntries.push({ id: d.id, ...d.data() }));
+      // If we filled the whole page, older entries may still exist.
+      logHasMore = snapshot.size >= logLimit;
       populateLogTeacherFilter(allLogEntries);
       renderLogList(allLogEntries);
     },
@@ -1859,38 +1799,19 @@ function setupLogListener() {
   );
 }
 
-async function loadMoreLogs() {
-  const cursor = logLastLoadedDoc || logLastLiveDoc;
-  if (!cursor) return;
+function loadMoreLogs() {
+  logLimit = Math.min(logLimit + 300, 2000);
   if (logLoadMoreBtn) {
     logLoadMoreBtn.disabled = true;
     logLoadMoreBtn.textContent = "Loading…";
   }
-  try {
-    const q = query(
-      collection(db, "meritLog"),
-      orderBy("timestamp", "desc"),
-      startAfter(cursor),
-      limit(LOG_MORE_SIZE)
-    );
-    const snap = await getDocs(q);
-    snap.forEach((d) => logOlderEntries.push({ id: d.id, ...d.data() }));
-    if (snap.docs.length > 0) {
-      logLastLoadedDoc = snap.docs[snap.docs.length - 1];
-    }
-    logHasMore = snap.size >= LOG_MORE_SIZE;
-    allLogEntries = mergeLogPages();
-    populateLogTeacherFilter(allLogEntries);
-    renderLogList(allLogEntries);
-  } catch (error) {
-    console.error("Error loading older logs:", error);
-    showToast("Failed to load older activity.", "error");
-  } finally {
+  setupLogListener();
+  setTimeout(() => {
     if (logLoadMoreBtn) {
       logLoadMoreBtn.disabled = false;
       logLoadMoreBtn.textContent = "Load more";
     }
-  }
+  }, 1500);
 }
 
 if (logLoadMoreBtn) {
@@ -2155,10 +2076,11 @@ function renderLogList(entries) {
       ? `<div style="font-size:0.8rem;color:var(--color-text);white-space:nowrap;">${escapeHtml(d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }))}</div>
          <div style="font-size:0.7rem;color:var(--color-text-tertiary);white-space:nowrap;">${escapeHtml(d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }))} · ${escapeHtml(formatTime(e.timestamp))}</div>`
       : `<span style="font-size:0.8rem;color:var(--color-text-tertiary);">—</span>`;
+    const hk = e.house ? houseKey(e.house) : "";
     html += `
       <tr title="${escapeAttr(detailTitle)}">
         <td>${escapeHtml(e.studentName || "—")}</td>
-        <td>${e.house ? `<span class="house-dot house-dot-${houseKey(e.house)}"></span>${escapeHtml(e.house)}` : "—"}</td>
+        <td>${e.house ? `${hk ? `<span class="house-dot house-dot-${hk}"></span>` : ""}${escapeHtml(e.house)}` : "—"}</td>
         <td>${e.studentClass ? escapeHtml(e.studentClass) : `<span style="color:var(--color-text-tertiary);">—</span>`}</td>
         <td style="white-space:nowrap;">${changeBadge}</td>
         <td>${typeLabel}</td>
@@ -2177,41 +2099,34 @@ function renderLogList(entries) {
    that student and which teacher gave it. Uses a where-only query (no
    orderBy) so no composite index is needed; sorting happens client-side.
    ======================================== */
-function openStudentHistory(studentId) {
+async function openStudentHistory(studentId) {
   const student = allStudents.find((s) => s.id === studentId);
   if (!student) { showToast("Student not found.", "error"); return; }
 
   const key = houseKey(student.house);
   const initials = (student.name || "?").split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2);
   historyStudentAvatar.textContent = initials;
-  historyStudentAvatar.className = `student-avatar student-avatar-${key}`;
+  historyStudentAvatar.className = key ? `student-avatar student-avatar-${key}` : "student-avatar";
   historyStudentName.textContent = student.name || "Student";
   historyStudentMeta.textContent =
-    `${student.house || "—"}${student.className ? ` · ${student.className}` : ""} · Behaviour: ${student.merits || 0} · Uniform: ${student.uniformPoints || 0}`;
+    `${student.house || "—"}${student.className ? ` · ${student.className}` : ""} · Behaviour: ${num(student.merits)} · Uniform: ${num(student.uniformPoints)}`;
   historySummary.innerHTML = "";
   historyTeacherBreakdown.innerHTML = "";
   historyTableBody.innerHTML = `<tr><td colspan="4" class="student-table-empty">Loading history…</td></tr>`;
   openDialog(studentHistoryModal);
 
-  if (unsubscribeHistory) { unsubscribeHistory(); unsubscribeHistory = null; }
   try {
     const q = query(collection(db, "meritLog"), where("studentId", "==", studentId), limit(500));
-    // One-shot read: the modal is a snapshot view; a live listener here
-    // kept re-downloading and re-rendering behind the dialog.
-    getDocs(q).then((snap) => {
-      const entries = [];
-      snap.forEach((d) => entries.push({ id: d.id, ...d.data() }));
-      // Decorate-sort-undecorate: parsing each Timestamp once beats parsing it
-      // on every comparison (O(n log n) Date allocations).
-      const decorated = entries.map((e) => ({ e, t: logEntryDate(e)?.getTime() ?? -1 }));
-      decorated.sort((a, b) => b.t - a.t);
-      renderHistoryEntries(decorated.map((x) => x.e));
-    }).catch((error) => {
-      console.error("History error:", error);
-      historyTableBody.innerHTML = `<tr><td colspan="4" class="student-table-empty">Failed to load history.</td></tr>`;
-    });
+    const snap = await getDocs(q);
+    const entries = [];
+    snap.forEach((d) => entries.push({ id: d.id, ...d.data() }));
+    // Decorate-sort-undecorate: parsing each Timestamp once beats parsing it
+    // on every comparison (O(n log n) Date allocations).
+    const decorated = entries.map((e) => ({ e, t: logEntryDate(e)?.getTime() ?? -1 }));
+    decorated.sort((a, b) => b.t - a.t);
+    renderHistoryEntries(decorated.map((x) => x.e));
   } catch (error) {
-    console.error("Error opening student history:", error);
+    console.error("Error loading student history:", error);
     historyTableBody.innerHTML = `<tr><td colspan="4" class="student-table-empty">Failed to load history.</td></tr>`;
   }
 }
@@ -2284,14 +2199,6 @@ if (historyCloseBtn) {
   historyCloseBtn.addEventListener("click", closeStudentHistory);
 }
 
-// Clean up the live history listener whenever the dialog closes — by button,
-// Escape, or light dismiss.
-if (studentHistoryModal) {
-  studentHistoryModal.addEventListener("close", () => {
-    if (unsubscribeHistory) { unsubscribeHistory(); unsubscribeHistory = null; }
-  });
-}
-
 /* ========================================
    TOP RANKINGS — log view buttons
    ----------------------------------------
@@ -2310,7 +2217,7 @@ function topStudentRow(s, field, i) {
   return `
     <div class="top-row">
       <span class="top-rank">${TOP_MEDALS[i] || `${i + 1}.`}</span>
-      <span class="student-avatar student-avatar-${key}" style="width:30px;height:30px;font-size:0.7rem;">${escapeHtml(initials)}</span>
+      <span class="student-avatar${key ? ` student-avatar-${key}` : ""}" style="width:30px;height:30px;font-size:0.7rem;">${escapeHtml(initials)}</span>
       <span class="top-name">${escapeHtml(s.name || "—")}
         <span class="top-sub">${escapeHtml(s.house || "")}${s.className ? ` · ${escapeHtml(s.className)}` : ""}</span>
       </span>
@@ -2352,7 +2259,6 @@ async function renderTopStudents() {
       collection(db, "meritLog"),
       where("timestamp", ">=", Timestamp.fromDate(start)),
       where("timestamp", "<=", Timestamp.fromDate(end)),
-      orderBy("timestamp", "desc"),
       limit(1000)
     );
     const snap = await getDocs(q);
@@ -2444,10 +2350,20 @@ async function renderTopTeachers() {
   if (!isWeek) {
     topTeachersSubtitle.textContent = "Most behaviour and uniform points awarded (all time)";
     topTeachersWeekLabel.textContent = "";
+    if (topTeachersAllCache && Date.now() - topTeachersAllCache.fetchedAt < 5 * 60 * 1000) {
+      aggregateAndRenderTeachers(
+        topTeachersAllCache.snap,
+        topTeachersAllCache.snap.size >= 2000 ? " · latest 2000 awards" : ""
+      );
+      return;
+    }
     showLoading();
     try {
-      // No filters — capped at the latest 2000 awards to bound read cost.
-      const snap = await getDocs(query(collection(db, "meritLog"), orderBy("timestamp", "desc"), limit(2000)));
+      // Ordered by timestamp desc — capped at the latest 2000 awards to bound read cost.
+      const snap = await getDocs(
+        query(collection(db, "meritLog"), orderBy("timestamp", "desc"), limit(2000))
+      );
+      topTeachersAllCache = { snap, fetchedAt: Date.now() };
       aggregateAndRenderTeachers(snap, snap.size >= 2000 ? " · latest 2000 awards" : "");
     } catch (error) {
       console.error("Error loading top teachers:", error);
@@ -2466,7 +2382,6 @@ async function renderTopTeachers() {
       collection(db, "meritLog"),
       where("timestamp", ">=", Timestamp.fromDate(start)),
       where("timestamp", "<=", Timestamp.fromDate(end)),
-      orderBy("timestamp", "desc"),
       limit(1000)
     );
     const snap = await getDocs(q);
@@ -2487,7 +2402,7 @@ function topTeacherRow(t, field, i) {
     <div class="top-row">
       <span class="top-rank">${TOP_MEDALS[i] || `${i + 1}.`}</span>
       <span class="top-name">${escapeHtml(t.email)}</span>
-      <span class="log-change ${i === 0 ? "log-change-plus" : ""}">+${num(t[field])}</span>
+      <span class="log-change ${i === 0 ? "log-change-plus" : ""}">+${t[field] || 0}</span>
     </div>`;
 }
 
@@ -2705,6 +2620,8 @@ function loadXLSX() {
     xlsxReady = new Promise((resolve, reject) => {
       const s = document.createElement("script");
       s.src = "https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js";
+      // Generate SRI hash once with:
+      // curl -s https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js | openssl dgst -sha384 -binary | openssl base64 -A
       s.integrity = "sha384-zwOBGpdZWPOepBnZlh67Xui65W2k5o1Ky6Rj42AE3EMC9fpZRDYBjTpc7t0bQ7Ag";
       s.crossOrigin = "anonymous";
       s.onload = () => resolve(window.XLSX);
@@ -2877,15 +2794,18 @@ function renderManageStudentList() {
 
   manageStudentCount.textContent = allStudents.length;
   manageStudentBody.innerHTML = allStudents
-    .map(
-      (s) => `
+    .map((s) => {
+      const idAttr = escapeAttr(s.id);
+      const nameAttr = escapeAttr(s.name);
+      const hk = houseKey(s.house);
+      return `
       <tr>
         <td>
-          <span class="house-dot house-dot-${houseKey(s.house)}"></span>
+          ${hk ? `<span class="house-dot house-dot-${hk}"></span>` : ""}
           ${escapeHtml(s.name)}
         </td>
         <td>
-          <select class="form-select house-select" data-student-id="${escapeAttr(s.id)}" data-student-name="${escapeAttr(s.name)}" title="Change house for ${escapeAttr(s.name)}">
+          <select class="form-select house-select" data-student-id="${idAttr}" data-student-name="${nameAttr}" title="Change house for ${nameAttr}">
             ${Object.keys(HOUSE_EMOJIS)
               .map(
                 (h) =>
@@ -2899,21 +2819,21 @@ function renderManageStudentList() {
         <td>${num(s.uniformPoints)}</td>
         <td>
           <span class="student-email-cell">${escapeHtml(s.email || "—")}</span>
-          <button class="btn-icon edit-email-btn" data-student-id="${escapeAttr(s.id)}" data-student-name="${escapeAttr(s.name)}" data-email="${escapeAttr(s.email || "")}" title="Set email for ${escapeAttr(s.name)}" aria-label="Set email for ${escapeAttr(s.name)}">
+          <button class="btn-icon edit-email-btn" data-student-id="${idAttr}" data-student-name="${nameAttr}" data-email="${escapeAttr(s.email || "")}" title="Set email for ${nameAttr}" aria-label="Set email for ${nameAttr}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
             </svg>
           </button>
         </td>
         <td>
-          <button class="btn-icon delete-btn" data-student-id="${escapeAttr(s.id)}" data-student-name="${escapeAttr(s.name)}" title="Delete ${escapeAttr(s.name)}" aria-label="Delete ${escapeAttr(s.name)}">
+          <button class="btn-icon delete-btn" data-student-id="${idAttr}" data-student-name="${nameAttr}" title="Delete ${nameAttr}" aria-label="Delete ${nameAttr}">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
             </svg>
           </button>
         </td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
 
   // (row handlers are delegated on manageStudentBody — see below)
@@ -3003,39 +2923,25 @@ manageStudentBody.addEventListener("click", async (e) => {
    deliberately no restore.
    ======================================== */
 
-// Listener + render for the archive table.
-function setupArchiveListener() {
-  if (unsubscribeArchives) unsubscribeArchives();
-
-  const q = query(
-    collection(db, "archives"),
-    orderBy("createdAt", "desc"),
-    limit(50)
-  );
-
-  unsubscribeArchives = onSnapshot(
-    q,
-    (snapshot) => {
-      allArchives = [];
-      snapshot.forEach((d) => {
-        const { students, teachers, ...meta } = d.data() || {};
-        // Keep only metadata/counts here: carrying the full roster
-        // arrays would re-download every archive on each snapshot.
-        // Detail/download fetch the full doc via fetchArchive().
-        allArchives.push({
-          id: d.id, ...meta,
-          studentCount: meta.studentCount ?? (Array.isArray(students) ? students.length : 0),
-          teacherCount: meta.teacherCount ?? (Array.isArray(teachers) ? teachers.length : 0)
-        });
-      });
-      archiveFullCache.clear();
-      renderArchiveList();
-    },
-    (error) => {
-      console.error("Archives listener error:", error);
-      showToast("Failed to load archives.", "error");
-    }
-  );
+// One-shot fetch + render for the archive table.
+async function loadArchives() {
+  if (archiveTableBody) {
+    archiveTableBody.innerHTML = `<tr><td colspan="6" class="student-table-empty">Loading archives…</td></tr>`;
+  }
+  try {
+    const q = query(
+      collection(db, "archives"),
+      orderBy("createdAt", "desc"),
+      limit(50)
+    );
+    const snapshot = await getDocs(q);
+    allArchives = [];
+    snapshot.forEach((d) => allArchives.push({ id: d.id, ...d.data() }));
+    renderArchiveList();
+  } catch (error) {
+    console.error("Archives fetch error:", error);
+    showToast("Failed to load archives.", "error");
+  }
 }
 
 function renderArchiveList() {
@@ -3133,7 +3039,9 @@ async function archiveNow() {
     if (payloadSize > 900000) {
       showToast("Snapshot is too large to store in Firestore — downloading the Excel file only.", "error");
     } else {
-      await addDoc(collection(db, "archives"), payload);
+      const docRef = await addDoc(collection(db, "archives"), payload);
+      allArchives.unshift({ id: docRef.id, ...payload, createdAt: new Date() });
+      renderArchiveList();
       showToast(`Archived ${students.length} students and ${teachers.length} teachers. ✅`, "success");
     }
   } catch (error) {
@@ -3148,10 +3056,11 @@ async function archiveNow() {
   if (payload) await downloadArchive(payload);
 }
 
-// Neutralize formula-injection prefixes when exporting user strings to Excel.
-function safeExcelCell(value) {
-  const str = value == null ? "" : String(value);
-  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+// Prefix values starting with formula-trigger characters so Excel cannot
+// execute them when an admin opens an exported archive.
+function safeExcelCell(val) {
+  if (typeof val !== "string") return val;
+  return /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
 }
 
 // Build a two-sheet workbook: every snapshot field, full list (no 500 cap).
@@ -3218,22 +3127,9 @@ async function downloadArchive(archive) {
 // Detail modal — preview an archive (capped) and remember it for re-download.
 const ARCHIVE_PREVIEW_LIMIT = 500;
 
-// Full archive doc (with roster arrays), fetched once and cached for
-// the session. Returns null when the doc is gone or unreadable.
-async function fetchArchive(id) {
-  const cached = archiveFullCache.get(id);
-  if (cached) return cached;
-  const snap = await getDoc(doc(db, "archives", id));
-  if (!snap.exists()) return null;
-  const full = { id: snap.id, ...snap.data() };
-  archiveFullCache.set(id, full);
-  return full;
-}
-
-async function openArchiveDetail(id) {
+function openArchiveDetail(id) {
   if (!isAdmin()) { showToast("Only the admin can view archives.", "error"); return; }
-  let archive = null;
-  try { archive = await fetchArchive(id); } catch { archive = null; }
+  const archive = allArchives.find((a) => a.id === id);
   if (!archive) { showToast("Archive not found.", "error"); return; }
 
   const students = Array.isArray(archive.students) ? archive.students : [];
@@ -3250,16 +3146,16 @@ async function openArchiveDetail(id) {
   archiveDetailStudentsBody.innerHTML = shownStudents.length === 0
     ? `<tr><td colspan="6" class="student-table-empty">No students in this archive.</td></tr>`
     : shownStudents.map((s) => {
-        const house = HOUSES.includes(s.house) ? s.house : "";
+        const house = houseKey(s.house);
         const houseCell = s.house
-          ? `${house ? `<span class="house-dot house-dot-${house.toLowerCase()}"></span>` : ""}${escapeHtml(s.house)}`
+          ? `${house ? `<span class="house-dot house-dot-${house}"></span>` : ""}${escapeHtml(s.house)}`
           : "—";
         return `<tr>
           <td>${escapeHtml(s.name || "—")}</td>
           <td>${houseCell}</td>
           <td>${s.className ? escapeHtml(s.className) : "—"}</td>
-          <td>${typeof s.merits === "number" ? s.merits : 0}</td>
-          <td>${typeof s.uniformPoints === "number" ? s.uniformPoints : 0}</td>
+          <td>${num(s.merits)}</td>
+          <td>${num(s.uniformPoints)}</td>
           <td><span class="student-email-cell">${escapeHtml(s.email || "—")}</span></td>
         </tr>`;
       }).join("");
@@ -3308,7 +3204,8 @@ async function deleteArchive(id) {
 
   try {
     await deleteDoc(doc(db, "archives", id));
-    archiveFullCache.delete(id);
+    allArchives = allArchives.filter((a) => a.id !== id);
+    renderArchiveList();
     showToast("Archive deleted.", "info");
   } catch (error) {
     console.error("Error deleting archive:", error);
@@ -3325,14 +3222,13 @@ if (archiveToggleBtn) {
     if (unsubscribeTeachers) { unsubscribeTeachers(); unsubscribeTeachers = null; }
     if (unsubscribeLog) { unsubscribeLog(); unsubscribeLog = null; }
     activateView(archiveView);
-    setupArchiveListener();
+    loadArchives();
   });
 }
 
 if (backFromArchiveBtn) {
   backFromArchiveBtn.addEventListener("click", () => {
     activateView(dashboardView);
-    if (unsubscribeArchives) { unsubscribeArchives(); unsubscribeArchives = null; }
   });
 }
 
@@ -3348,8 +3244,7 @@ if (archiveTableBody) {
     const downloadBtn = e.target.closest(".archive-download-btn");
     if (downloadBtn) {
       if (!isAdmin()) { showToast("Only the admin can download archives.", "error"); return; }
-      let archive = null;
-      try { archive = await fetchArchive(downloadBtn.dataset.archiveId); } catch { archive = null; }
+      const archive = allArchives.find((a) => a.id === downloadBtn.dataset.archiveId);
       if (!archive) { showToast("Archive not found.", "error"); return; }
       await downloadArchive(archive);
       return;
@@ -3367,8 +3262,7 @@ if (archiveDetailDownloadBtn) {
   archiveDetailDownloadBtn.addEventListener("click", async () => {
     if (!isAdmin()) { showToast("Only the admin can download archives.", "error"); return; }
     if (!openArchiveId) return;
-    let archive = null;
-    try { archive = await fetchArchive(openArchiveId); } catch { archive = null; }
+    const archive = allArchives.find((a) => a.id === openArchiveId);
     if (!archive) { showToast("Archive not found.", "error"); return; }
     await downloadArchive(archive);
   });

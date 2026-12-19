@@ -8,21 +8,28 @@ service cloud.firestore {
       // Google sign-in always issues verified-email tokens; requiring
       // the flag blocks accounts whose email ownership was never proven.
       return request.auth != null
-        && request.auth.token.email_verified == true;
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
     }
 
     // Admin list is optional — a missing config/admin doc just means "no admin".
+    // Checks both lowercased and raw email for backwards compatibility.
     function isAdmin() {
       let ref = /databases/$(database)/documents/config/admin;
       return isSignedIn()
         && exists(ref)
         && 'emails' in get(ref).data
-        && request.auth.token.email in get(ref).data.emails;
+        && (userEmail() in get(ref).data.emails
+            || request.auth.token.email in get(ref).data.emails);
     }
 
     // Doc keyed by the lowercase email of the signed-in user.
     function allowedRef() {
-      return /databases/$(database)/documents/allowedUsers/$(request.auth.token.email);
+      return /databases/$(database)/documents/allowedUsers/$(userEmail());
     }
 
     function isAllowedUser() {
@@ -38,9 +45,7 @@ service cloud.firestore {
     }
 
     // A non-admin merit award may only touch `merits`, and a uniform award
-    // may only touch `uniformPoints` and `uniformDay` — no renaming, house/class
-    // edits, email swaps, field deletions, or tampering with `uniformDay` on
-    // merit-only awards.
+    // may only touch `uniformPoints` and `uniformDay`.
     function isOnlyMeritChanged() {
       return request.resource.data.diff(resource.data)
         .affectedKeys()
@@ -53,10 +58,7 @@ service cloud.firestore {
         .hasOnly(["uniformPoints", "uniformDay"]);
     }
 
-    // Defensive numeric read: students created before the uniform-points
-    // feature exist may not carry a merits / uniformPoints field. Because the
-    // rules language raises an error when a map key is missing, treat a missing
-    // (or non-numeric) field as 0 instead of letting every award be denied.
+    // Defensive numeric read: treat missing/non-numeric fields as 0.
     function fieldNum(docData, field) {
       return field in docData && docData[field] is number
         ? docData[field] : 0;
@@ -71,14 +73,8 @@ service cloud.firestore {
       return awardDelta("uniformPoints") > 0;
     }
 
-    // Uniform points may only be awarded during the window. This MUST stay in
-    // sync with the UNIFORM_WINDOW_* constants / bkkClock() in app.js (the rules
-    // language can't import the JS file). request.time.toMillis() is the UTC
-    // epoch; add +7h (Bangkok) and derive wall-clock minute + weekday with pure
-    // integer arithmetic — the rules Date type exposes NO getUTCDay/getUTCHours
-    // style getters, so calendar access is done via epoch modulo math. The epoch
-    // (1970-01-01) was a Thursday, hence the +4 offset below (0=Sun..6=Sat).
-    // Award days are Mon(1), Tue(2), Wed(3) and Fri(5) — Thursday(4) excluded.
+    // Uniform points may only be awarded Mon(1), Tue(2), Wed(3), Fri(5)
+    // 07:00–07:30 Bangkok (UTC+7). Keep in sync with app.js.
     function isUniformAwardWindow() {
       let ms = request.time.toMillis();
       let mins = (ms - ms % 60000) / 60000;      // whole UTC minutes since epoch
@@ -87,41 +83,22 @@ service cloud.firestore {
       let rem = bkkTotalMin % 10080;             // 1440*7 -> weekday residue
       let daysComp = (rem - rem % 1440) / 1440;  // 0..6 (1970-01-01 == Thursday)
       let wd = (4 + daysComp) % 7;               // 1..5 = Mon..Fri
-      return (wd == 1 || wd == 2 || wd == 3 || wd == 5) // Mon/Tue/Wed/Fri only
+      return (wd == 1 || wd == 2 || wd == 3 || wd == 5)
           && bkkMin >= 420     // 07:00 Bangkok
           && bkkMin < 450;     // 07:30 Bangkok (exclusive)
     }
 
-    // Read the once-a-day marker defensively: a missing / non-integer field
-    // yields -1, which can never equal today's day number.
     function uniformDayOf(docData) {
       return 'uniformDay' in docData && docData.uniformDay is int
         ? docData.uniformDay : -1;
     }
 
-    // Bangkok calendar day number (whole days since the Unix epoch, UTC+7).
-    // Must stay in sync with bkkDayNumber() in app.js. request.time.toMillis()
-    // is UTC epoch ms; shifting +7h and truncating to whole days yields the
-    // Bangkok day, so the comparison stays correct across the 00:00 boundary.
     function todayBkkDay() {
       let ms = request.time.toMillis() + 25200000;  // +7h => Bangkok time
       return (ms - ms % 86400000) / 86400000;
     }
 
-    // Granting uniform points is allowed only when ALL of the following hold:
-    //   1. the caller is an admin (admins may award any time, unlimited), OR
-    //   2. the awarding window is open, AND
-    //   3. the student has NOT already received a uniform award today
-    //      (resource.data.uniformDay != today), AND
-    //   4. the write stamps uniformDay with today's Bangkok day number.
-    // The stamp makes "max 1 uniform award per student per day" enforceable at
-    // the server: a second award attempt the same day violates condition 3 even
-    // if two clients race. All other updates (behaviour points, uniform
-    // removals, admin resets to zero) are unaffected. Admins bypass conditions
-    // 2-4 entirely — they may grant uniform points at any moment, repeatedly.
     function isUniformAwardAllowed() {
-      // Non-granting updates are always allowed; only *granting* uniform points
-      // must satisfy the window check plus the once-per-day marker transition.
       return isAdmin()
           || !isUniformAwardChange()
           || (isUniformAwardWindow()
@@ -129,20 +106,16 @@ service cloud.firestore {
               && uniformDayOf(request.resource.data) == todayBkkDay());
     }
 
-    // Regular teachers may award a single point (+1) on one of the two axes.
     function isTeacherAward() {
-      return (isOnlyMeritChanged() && awardDelta("merits") == 1)
-          || (isOnlyUniformChanged() && awardDelta("uniformPoints") == 1);
+      return (isOnlyMeritChanged() && request.resource.data.merits is int && awardDelta("merits") == 1)
+          || (isOnlyUniformChanged() && request.resource.data.uniformPoints is int && awardDelta("uniformPoints") == 1);
     }
 
-    // House leaders (LH) may award between 1 and 10 points on one axis.
     function isLHUpTo10Award() {
-      return (isOnlyMeritChanged() && awardDelta("merits") >= 1 && awardDelta("merits") <= 10)
-          || (isOnlyUniformChanged() && awardDelta("uniformPoints") >= 1 && awardDelta("uniformPoints") <= 10);
+      return (isOnlyMeritChanged() && request.resource.data.merits is int && awardDelta("merits") >= 1 && awardDelta("merits") <= 10)
+          || (isOnlyUniformChanged() && request.resource.data.uniformPoints is int && awardDelta("uniformPoints") >= 1 && awardDelta("uniformPoints") <= 10);
     }
 
-    // The administering user must be granted the award being applied — and
-    // uniform-point awards are additionally restricted to the weekday window.
     function isAwardAuthorized() {
       return isUniformAwardAllowed() && (
             isAdmin()
@@ -151,21 +124,17 @@ service cloud.firestore {
       );
     }
 
-    // The log "change" recorded must match the caller's awarding rights.
-    // Read the field defensively so a malformed log never errors out the rule.
     function isTeacherLog() {
-      return fieldNum(request.resource.data, "change") == 1;
+      return request.resource.data.change is int
+          && request.resource.data.change == 1;
     }
 
     function isLHLog() {
-      let chg = fieldNum(request.resource.data, "change");
-      return chg >= 1
-          && chg <= 10;
+      return request.resource.data.change is int
+          && request.resource.data.change >= 1
+          && request.resource.data.change <= 10;
     }
 
-    // A uniform-point log entry (positive change) is only allowed inside the
-    // awarding window — except for admins, who may award any time. Non-uniform
-    // entries and resets-to-zero are unaffected.
     function isUniformLogAllowed() {
       let logType = 'type' in request.resource.data ? request.resource.data.type : "";
       return isAdmin()
@@ -174,13 +143,21 @@ service cloud.firestore {
           || isUniformAwardWindow();
     }
 
+    // Strict schema for non-admin log entries — blocks spoofing awardedBy /
+    // awardedByRole and rejects oversized or malformed fields.
     function isValidTeacherLogMeta() {
-      return 'teacherEmail' in request.resource.data
-          && request.resource.data.teacherEmail == request.auth.token.email
-          && 'type' in request.resource.data
-          && request.resource.data.type in ["honor", "uniform"]
-          && 'timestamp' in request.resource.data
-          && request.resource.data.timestamp == request.time;
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+            "studentId", "studentName", "house", "studentClass",
+            "type", "change", "teacherEmail", "timestamp"
+          ])
+          && d.studentId is string && d.studentId.size() > 0 && d.studentId.size() <= 128
+          && d.studentName is string && d.studentName.size() <= 120
+          && d.house in ["", "Green", "Blue", "Yellow", "Red", "Orange"]
+          && d.studentClass is string && d.studentClass.size() <= 30
+          && d.teacherEmail == userEmail()
+          && d.type in ["honor", "uniform"]
+          && d.timestamp == request.time;
     }
 
     function isLogAuthorized() {
@@ -193,57 +170,35 @@ service cloud.firestore {
 
     /* ============ Rules ============ */
 
-    // Admin list
     match /config/admin {
-      // Only admins/teachers may read the list (it is a roster of admin
-      // emails). Signed-in strangers get a harmless permission-denied
-      // that the app already handles. isAdmin()/isAllowedUser() use
-      // internal get()s, which are not gated by this read rule.
       allow read: if isAdmin() || isAllowedUser();
       allow write: if isAdmin();
     }
 
-    // Authorized teachers — self-read for the current user, admin manage only
     match /allowedUsers/{email} {
-      allow read: if isSignedIn() && (isAdmin() || email == request.auth.token.email);
+      allow read: if isSignedIn() && (isAdmin() || email == userEmail());
       allow create, update, delete: if isAdmin();
     }
 
-    // Students — everyone signed in may view; only admins create/delete;
-    // point awards are granted by admin, teacher (+1), or house leader (up to 10).
     match /students/{studentId} {
-      // Staff read the full roster (needed for in-person awarding).
-      // A student account may only read its OWN doc (email match); the
-      // app stores student emails lowercased, as in the id lookups.
       allow read: if isSignedIn() && (isAdmin() || isAllowedUser()
         || ('email' in resource.data
-            && resource.data.email == request.auth.token.email));
+            && resource.data.email == userEmail()));
       allow create: if isAdmin();
       allow delete: if isAdmin();
       allow update: if isAwardAuthorized();
     }
 
-    // Point log — the awarding user logs their own entry; only admins edit/delete.
     match /meritLog/{logId} {
-      // Staff need the log for history/rankings; students and other
-      // signed-in accounts get nothing (the student view shows points
-      // from the students collection instead).
       allow read: if isAdmin() || isAllowedUser();
       allow create: if isLogAuthorized();
       allow update, delete: if isAdmin();
     }
 
-    // Status archives — admin-only for every operation. Unlike students /
-    // meritLog, an archive doc holds the FULL roster in one document (every
-    // student's points plus every teacher's email, role and homeroom), so a
-    // signed-in teacher must not be able to read it. Archives are an immutable
-    // record of a moment; the app never restores from them, but admins may
-    // delete stale snapshots to reclaim space.
     match /archives/{archiveId} {
       allow read, create, update, delete: if isAdmin();
     }
 
-    // Default deny for anything not matched above.
     match /{document=**} {
       allow read, write: if false;
     }
