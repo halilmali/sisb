@@ -2622,7 +2622,7 @@ function loadXLSX() {
       s.src = "https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js";
       // Generate SRI hash once with:
       // curl -s https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js | openssl dgst -sha384 -binary | openssl base64 -A
-      s.integrity = "sha384-zwOBGpdZWPOepBnZlh67Xui65W2k5o1Ky6Rj42AE3EMC9fpZRDYBjTpc7t0bQ7Ag";
+      s.integrity = "sha384-gx12pQMMYnabkTgbCHqqrT65RwDnXI/f/dU2H9JUmT0KUeiMF5bf+yroQBmX0Nuk";
       s.crossOrigin = "anonymous";
       s.onload = () => resolve(window.XLSX);
       s.onerror = () => {
